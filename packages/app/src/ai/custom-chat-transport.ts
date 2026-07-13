@@ -129,6 +129,12 @@ export class CustomChatTransport implements ChatTransport<UIMessage> {
       messageId: string | undefined;
     } & ChatRequestOptions,
   ): Promise<ReadableStream<UIMessageChunk>> {
+    // 模型为字符串说明未能创建模型实例（未配置或未激活），直接报错，避免 AI SDK 走 Vercel 网关导致无响应
+    if (typeof this.model === "string") {
+      throw new Error("尚未配置可用的 AI 模型：请在设置中激活模型提供商、添加模型并填写 API Key");
+    }
+    console.log("[ai] 使用模型:", this.model.provider, this.model.modelId);
+
     let requestBody = options.body;
 
     if (this.prepareSendMessagesRequest) {
@@ -191,18 +197,31 @@ export class CustomChatTransport implements ChatTransport<UIMessage> {
       ignoreIncompleteToolCalls: true,
     });
 
+    console.log("[ai] 开始构建 system prompt");
+    // buildReadingPrompt 内部依赖多个 Tauri invoke，任何一个挂起都会卡死整个请求，这里加超时兜底
+    const systemPrompt = await Promise.race([
+      buildReadingPrompt(chatContext, useI18nStore.getState().getResolvedLocale()),
+      new Promise<string>((resolve) =>
+        setTimeout(() => {
+          console.warn("[ai] system prompt 构建超时（5s），使用空提示词继续");
+          resolve("");
+        }, 5000),
+      ),
+    ]);
+    console.log("[ai] system prompt 就绪，开始请求模型");
+
     const result = streamText({
       model: this.model,
       messages: convertedMessages,
       abortSignal: options.abortSignal,
       ...(activeTools ? { toolChoice: "auto" as const, tools: activeTools } : {}),
       stopWhen: stepCountIs(20),
-      system: await buildReadingPrompt(chatContext, useI18nStore.getState().getResolvedLocale()),
+      system: systemPrompt,
     });
 
     const stream = result.toUIMessageStream({
       onError: (error) => {
-        console.log("error", error);
+        console.error("[ai] 流式请求出错:", error);
         if (error == null) {
           return "Unknown error";
         }
@@ -228,10 +247,39 @@ export class CustomChatTransport implements ChatTransport<UIMessage> {
 
     const textFilter = createDsmlFilter();
     const reasoningFilter = createDsmlFilter();
+    let loggedFirstChunk = false;
+
+    // 首包超时：模型迟迟不吐数据时（如服务端排队、代理拦截流式响应）报明确错误，避免界面无限 Thinking
+    const FIRST_CHUNK_TIMEOUT_MS = 45_000;
+    let gotData = false;
+    let firstChunkTimer: ReturnType<typeof setTimeout> | undefined;
 
     return stream.pipeThrough(
       new TransformStream<UIMessageChunk, UIMessageChunk>({
+        start(controller) {
+          firstChunkTimer = setTimeout(() => {
+            if (!gotData) {
+              console.error("[ai] 首包超时：45 秒未收到模型数据");
+              controller.error(
+                new Error("模型 45 秒未返回任何数据。可能原因：模型服务繁忙排队、模型 ID 不存在、或代理拦截了流式响应。请稍后重试或在设置中更换模型。"),
+              );
+            }
+          }, FIRST_CHUNK_TIMEOUT_MS);
+        },
+        flush() {
+          if (firstChunkTimer) clearTimeout(firstChunkTimer);
+        },
         transform(chunk, controller) {
+          if (!loggedFirstChunk) {
+            loggedFirstChunk = true;
+            console.log("[ai] 收到首个流式分块:", chunk.type);
+          }
+          // "start"/"start-step" 是本地立即生成的分块，不代表模型已响应
+          if (!gotData && chunk.type !== "start" && chunk.type !== "start-step") {
+            gotData = true;
+            if (firstChunkTimer) clearTimeout(firstChunkTimer);
+            console.log("[ai] 模型开始返回数据:", chunk.type);
+          }
           if (chunk.type === "text-delta") {
             const delta = textFilter.filter(chunk.delta);
             if (delta) {

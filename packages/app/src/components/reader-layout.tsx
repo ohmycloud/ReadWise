@@ -242,7 +242,8 @@ export default function ReaderLayout() {
             </Resizable>
           );
 
-          const chatSidebar = isChatVisible && ( // 聊天侧栏条件渲染
+          // 聊天侧栏隐藏时仅用 CSS 隐藏而不卸载：explainText 事件监听器在 SideChat 内部，卸载后"解释/询问AI"会失效
+          const chatSidebar = (
             <Resizable
               defaultSize={{
                 width: 370, // 默认宽度
@@ -265,7 +266,7 @@ export default function ReaderLayout() {
                   ? { right: <div className="custom-resize-handle custom-resize-handle-left" /> } // 侧栏在左时把手在右
                   : { left: <div className="custom-resize-handle" /> } // 侧栏在右时把手在左
               }
-              className="h-full"
+              className={isChatVisible ? "h-full" : "hidden"}
               onResize={() => {
                 if (!showOverlay) {
                   setShowOverlay(true); // 拖拽中显示遮罩

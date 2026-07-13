@@ -7,6 +7,20 @@ import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import { createOpenRouter } from "@openrouter/ai-sdk-provider";
 import { fetch as fetchTauri } from "@tauri-apps/plugin-http";
 
+/**
+ * 原生 fetch 优先：走 WebView 网络栈（与系统代理一致，SSE 流式最稳定）。
+ * 仅当原生 fetch 因 CORS/网络立即失败时，回退到 Tauri HTTP（Rust reqwest）。
+ * 背景：tauri-plugin-http 在某些代理/环境下流式响应收不到数据，导致 AI 请求永久无响应。
+ */
+const smartFetch: typeof globalThis.fetch = async (input, init) => {
+  try {
+    return await globalThis.fetch(input, init);
+  } catch (error) {
+    console.warn("[ai] 原生 fetch 失败，回退到 Tauri HTTP:", error);
+    return fetchTauri(input as Parameters<typeof fetchTauri>[0], init as Parameters<typeof fetchTauri>[1]);
+  }
+};
+
 export interface ProviderConfig {
   providerId: string;
   apiKey?: string;
@@ -55,7 +69,7 @@ export function createProviderInstance(config: ProviderConfig) {
           baseURL: normalizedBaseUrl,
           includeUsage: true,
           name: "OpenAI Compatible",
-          fetch: fetchTauri,
+          fetch: smartFetch,
         });
       }
 
@@ -63,7 +77,7 @@ export function createProviderInstance(config: ProviderConfig) {
         apiKey: apiKey || "",
         baseURL: normalizedBaseUrl,
         // Use Tauri HTTP to avoid browser CORS in desktop app
-        fetch: fetchTauri,
+        fetch: smartFetch,
       });
 
     case "openrouter":
@@ -82,7 +96,7 @@ export function createProviderInstance(config: ProviderConfig) {
           baseURL: normalizedBaseUrl,
           includeUsage: true,
           name: "OpenAI Compatible",
-          fetch: fetchTauri,
+          fetch: smartFetch,
         });
       }
 
@@ -90,7 +104,7 @@ export function createProviderInstance(config: ProviderConfig) {
         apiKey: apiKey || "",
         baseURL: normalizedBaseUrl,
         // Use Tauri HTTP to avoid browser CORS in desktop app
-        fetch: fetchTauri,
+        fetch: smartFetch,
       });
 
     case "anthropic":
@@ -99,7 +113,7 @@ export function createProviderInstance(config: ProviderConfig) {
         baseURL: normalizedBaseUrl || "https://api.anthropic.com/v1",
         includeUsage: true,
         name: "OpenAI Compatible",
-        fetch: fetchTauri,
+        fetch: smartFetch,
       });
 
     case "gemini":
@@ -114,7 +128,7 @@ export function createProviderInstance(config: ProviderConfig) {
       return createOpenAI({
         apiKey: apiKey || "",
         baseURL: normalizedBaseUrl || "https://api.x.ai/v1",
-        fetch: fetchTauri,
+        fetch: smartFetch,
       });
 
     default:
@@ -123,7 +137,7 @@ export function createProviderInstance(config: ProviderConfig) {
         baseURL: normalizedBaseUrl || "https://api.openai.com/v1",
         includeUsage: true,
         name: "OpenAI Compatible",
-        fetch: fetchTauri,
+        fetch: smartFetch,
       });
   }
 }

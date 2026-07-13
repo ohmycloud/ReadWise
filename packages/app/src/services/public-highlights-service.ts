@@ -52,6 +52,8 @@ interface RetryQueueJob {
   next_retry_at: number;
 }
 
+// 未配置服务端地址时禁用公共高亮的网络请求，避免对占位域名反复发出 404 请求
+const PUBLIC_HIGHLIGHTS_ENABLED = Boolean(import.meta.env.VITE_READWISE_SERVER_BASE_URL);
 const PUBLIC_HIGHLIGHTS_BASE_URL =
   (import.meta.env.VITE_READWISE_SERVER_BASE_URL as string | undefined) ?? "https://ohmycloudy.github.io";
 const PUBLIC_HIGHLIGHTS_API_BASE = `${PUBLIC_HIGHLIGHTS_BASE_URL}/api/public-highlights/upsert`;
@@ -195,7 +197,8 @@ const requestPublicHighlightsBatch = async (params: {
   bookKey: string;
   anchorType: PublicHighlightAnchorType;
   ranges: string[];
-}) => {
+}): Promise<PublicHighlightResponse[]> => {
+  if (!PUBLIC_HIGHLIGHTS_ENABLED) return [];
   const searchParams = new URLSearchParams({
     bookKey: params.bookKey,
     anchorType: params.anchorType,
@@ -250,6 +253,7 @@ const enqueueRetryJob = async (jobType: "upsert" | "delete", payload: unknown) =
 };
 
 export const createOrUpdatePublicHighlight = async (payload: PublicHighlightRequest) => {
+  if (!PUBLIC_HIGHLIGHTS_ENABLED) return null;
   try {
     return await withRetry(() => requestPublicHighlightUpsert(payload));
   } catch (error) {
@@ -259,6 +263,7 @@ export const createOrUpdatePublicHighlight = async (payload: PublicHighlightRequ
 };
 
 export const deletePublicHighlight = async (payload: PublicHighlightDeleteRequest) => {
+  if (!PUBLIC_HIGHLIGHTS_ENABLED) return;
   try {
     await withRetry(() => requestPublicHighlightDelete(payload));
   } catch (error) {
@@ -382,6 +387,9 @@ const computeNextRetryAt = (attempts: number) => {
 };
 
 export const startPublicHighlightRetryLoop = () => {
+  if (!PUBLIC_HIGHLIGHTS_ENABLED) {
+    return;
+  }
   if (retryLoopStarted || typeof window === "undefined") {
     return;
   }

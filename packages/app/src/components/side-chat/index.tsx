@@ -52,6 +52,7 @@ function ChatContent({ bookId }: ChatContentProps) {
     messages,
     status,
     selectedModel,
+    displayError,
 
     stop,
     setInput,
@@ -239,6 +240,12 @@ function ChatContent({ bookId }: ChatContentProps) {
             </div>
           </div>
         </ChatContainerRoot>
+      )}
+
+      {!showThreads && displayError && (
+        <div className="mx-2 mb-1 rounded-md border border-red-300 bg-red-50 px-3 py-2 text-red-700 text-sm dark:border-red-800 dark:bg-red-950 dark:text-red-300">
+          {displayError.message || t("chat.error.generic", "请求失败，请检查模型配置后重试")}
+        </div>
       )}
 
       {!showThreads && bookId && (
