@@ -14,8 +14,9 @@ export async function ensureVocabData(): Promise<void> {
         import("@/assets/vocab/word-levels.json"),
         import("@/assets/vocab/lemmas-en.json"),
       ]);
-      wordLevels = levelsModule.default as Record<string, number>;
-      lemmas = lemmasModule.default as Record<string, string>;
+      // 用无原型对象承载词表：普通对象查 "constructor"/"toString" 等词会命中 Object.prototype 成员
+      wordLevels = Object.assign(Object.create(null), levelsModule.default) as Record<string, number>;
+      lemmas = Object.assign(Object.create(null), lemmasModule.default) as Record<string, string>;
     })();
   }
   await loading;

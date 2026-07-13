@@ -18,8 +18,13 @@ const TOKEN_RE = /[A-Za-z][A-Za-z'’-]*/g;
 const STYLE_ID = "vocab-gloss-style";
 const BUBBLE_ID = "vocab-gloss-bubble";
 const RUBY_CLASS = "vocab-gloss";
-/** 跳过这些容器内的文本 */
-const SKIP_SELECTOR = "ruby, rt, code, pre, script, style, textarea, svg, math";
+/** 跳过这些容器内的文本（标签 + 常见代码块类名） */
+const SKIP_SELECTOR = [
+  "ruby, rt, code, pre, kbd, samp, var, tt, xmp, script, style, textarea, svg, math",
+  '[class*="code" i], [class*="program" i], [class*="listing" i], [class*="source-code" i], [class*="sourcecode" i]',
+].join(", ");
+/** 等宽字体特征：EPUB 代码块常不用语义标签，只靠 monospace 排版 */
+const MONO_FONT_RE = /mono|courier|consolas|menlo|monaco|typewriter/i;
 
 const GLOSS_CSS = `
 ruby.${RUBY_CLASS} { ruby-position: over; }
@@ -110,6 +115,19 @@ export class GlossAnnotator {
     doc.head?.appendChild(style);
   }
 
+  /** 判断元素是否处于等宽字体（代码）上下文，按元素缓存计算结果 */
+  private monoCache = new WeakMap<Element, boolean>();
+
+  private isMonospaceContext(el: Element): boolean {
+    const cached = this.monoCache.get(el);
+    if (cached !== undefined) return cached;
+    const view = el.ownerDocument?.defaultView;
+    const fontFamily = view ? view.getComputedStyle(el).fontFamily : "";
+    const isMono = MONO_FONT_RE.test(fontFamily);
+    this.monoCache.set(el, isMono);
+    return isMono;
+  }
+
   private annotateDocument(doc: Document): void {
     if (!this.isEnabled() || !doc.body) return;
 
@@ -117,6 +135,7 @@ export class GlossAnnotator {
       acceptNode: (node) => {
         const parent = node.parentElement;
         if (!parent || parent.closest(SKIP_SELECTOR)) return NodeFilter.FILTER_REJECT;
+        if (this.isMonospaceContext(parent)) return NodeFilter.FILTER_REJECT;
         return node.nodeValue?.trim() ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
       },
     });
