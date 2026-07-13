@@ -27,7 +27,7 @@ const SKIP_SELECTOR = [
 const MONO_FONT_RE = /mono|courier|consolas|menlo|monaco|typewriter/i;
 
 const GLOSS_CSS = `
-ruby.${RUBY_CLASS} { ruby-position: over; }
+ruby.${RUBY_CLASS} { ruby-position: over; ruby-align: center; }
 ruby.${RUBY_CLASS} > rt {
   font-size: 0.5em;
   opacity: 0.72;
@@ -35,6 +35,10 @@ ruby.${RUBY_CLASS} > rt {
   -webkit-user-select: none;
   cursor: pointer;
   padding: 0 0.15em;
+  ruby-align: center;
+  text-align: center;
+  letter-spacing: normal;
+  white-space: nowrap;
 }
 `;
 
