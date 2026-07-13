@@ -1,13 +1,15 @@
 import { useT } from "@/hooks/use-i18n";
+import { useVocabBook } from "@/hooks/use-vocab-book";
 import { useAppSettingsStore } from "@/store/app-settings-store";
 import clsx from "clsx";
-import { BarChart3, Brain, GraduationCap, Library, Lightbulb, Settings } from "lucide-react";
+import { BarChart3, BookMarked, Brain, GraduationCap, Library, Lightbulb, Settings } from "lucide-react";
 import { Link, useLocation } from "react-router";
 
 interface NavigationItem {
   path: string;
   label: string;
   icon: React.ComponentType<{ size?: number; className?: string }>;
+  badge?: number;
 }
 
 interface ActionButtonItem {
@@ -20,6 +22,8 @@ export default function Sidebar() {
   const t = useT();
   const location = useLocation();
   const { toggleSettingsDialog } = useAppSettingsStore();
+  const { data: vocabEntries = [] } = useVocabBook();
+  const learningCount = vocabEntries.filter((entry) => entry.status === "learning").length;
 
   const navigationItems: NavigationItem[] = [
     {
@@ -46,6 +50,12 @@ export default function Sidebar() {
       path: "/vocab",
       label: t("nav.vocab", "词汇水平"),
       icon: GraduationCap,
+    },
+    {
+      path: "/wordbook",
+      label: t("nav.wordbook", "生词本"),
+      icon: BookMarked,
+      badge: learningCount,
     },
   ];
 
@@ -76,6 +86,11 @@ export default function Sidebar() {
                 >
                   <Icon size={16} className="flex-shrink-0" />
                   <span className="font-medium text-sm">{item.label}</span>
+                  {item.badge != null && item.badge > 0 && (
+                    <span className="ml-auto rounded-full bg-red-600 px-1.5 py-0.5 font-medium text-[10px] text-white leading-none">
+                      {item.badge > 99 ? "99+" : item.badge}
+                    </span>
+                  )}
                 </Link>
               </div>
             );

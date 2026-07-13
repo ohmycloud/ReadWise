@@ -49,7 +49,8 @@ use crate::core::{
     },
     vocab::commands::{
         add_known_word, get_book_glosses, get_book_words, get_known_words, get_word_glosses,
-        remove_known_word, save_book_glosses, save_book_words,
+        remove_known_word, save_book_glosses, save_book_words, vocab_book_add, vocab_book_list,
+        vocab_book_remove, vocab_book_review, vocab_book_set_status,
     },
 };
 use tauri::Manager;
@@ -197,6 +198,11 @@ pub fn run() {
             add_known_word,
             remove_known_word,
             get_known_words,
+            vocab_book_add,
+            vocab_book_list,
+            vocab_book_remove,
+            vocab_book_set_status,
+            vocab_book_review,
         ])
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { .. } = event {

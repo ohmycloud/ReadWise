@@ -7,6 +7,7 @@ import LibraryPage from "@/pages/library";
 import SkillsPage from "@/pages/skills";
 import StatisticsPage from "@/pages/statistics";
 import VocabPage from "@/pages/vocab";
+import WordbookPage from "@/pages/wordbook";
 import { useAppSettingsStore } from "@/store/app-settings-store";
 import { useLibraryStore } from "@/store/library-store";
 import { useLlamaStore } from "@/store/llama-store";
@@ -300,6 +301,14 @@ const HomeLayout = () => {
               element={
                 <div className="flex h-full flex-1 flex-col rounded-xl border bg-background shadow-around">
                   <VocabPage />
+                </div>
+              }
+            />
+            <Route
+              path="/wordbook"
+              element={
+                <div className="flex h-full flex-1 flex-col rounded-xl border bg-background shadow-around">
+                  <WordbookPage />
                 </div>
               }
             />

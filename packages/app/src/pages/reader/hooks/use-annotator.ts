@@ -10,6 +10,7 @@ import {
   type PublicHighlightResponse,
 } from "@/services/public-highlights-service";
 import { iframeService } from "@/services/iframe-service";
+import { addSelectionToVocabBook } from "@/services/vocab-book-service";
 import { useAppSettingsStore } from "@/store/app-settings-store";
 import type { BookNote, HighlightColor, HighlightStyle } from "@/types/book";
 import type { BookMeta } from "@/types/note";
@@ -678,6 +679,27 @@ export const useAnnotator = ({ bookId }: UseAnnotatorProps) => {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selection, bookId, showAskAIPopup, showTranslatePopup]);
+
+  // 双击/选中单个英文单词时自动加入生词本
+  const lastVocabAddRef = useRef<string | null>(null);
+  useEffect(() => {
+    const text = selection?.text?.trim();
+    if (!text || !selection?.range) return;
+    if (lastVocabAddRef.current === text) return;
+    lastVocabAddRef.current = text;
+
+    const { before, highlight, after } = getContextByRange(selection.range, 80);
+    const sentence = `${before}${highlight}${after}`.trim();
+    addSelectionToVocabBook(text, sentence, bookId)
+      .then((added) => {
+        if (added) {
+          toast.success(t("vocab.book.added", "已加入生词本：{word}", { word: added.word }));
+        }
+      })
+      .catch((error) => {
+        console.warn("[vocab-book] 自动加入失败:", error);
+      });
+  }, [selection, bookId, t]);
 
   // 加载当前页面的标注
   // biome-ignore lint/correctness/useExhaustiveDependencies: <explanation>

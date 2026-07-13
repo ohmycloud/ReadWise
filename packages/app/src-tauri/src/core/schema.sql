@@ -195,3 +195,20 @@ CREATE TABLE IF NOT EXISTS known_words (
 
 CREATE INDEX IF NOT EXISTS idx_book_words_book ON book_words(book_id);
 CREATE INDEX IF NOT EXISTS idx_book_glosses_book ON book_glosses(book_id);
+
+-- 生词本：用户在阅读中选中收藏的单词
+CREATE TABLE IF NOT EXISTS vocab_book (
+    lemma TEXT PRIMARY KEY NOT NULL,       -- 单词原形
+    word TEXT NOT NULL,                    -- 添加时的表面形
+    gloss TEXT,                            -- 中文释义（可空）
+    level INTEGER,                         -- 词表等级（1-4），词表外为 NULL
+    context_sentence TEXT,                 -- 选中时所在例句
+    book_id TEXT,                          -- 来源书籍
+    status TEXT NOT NULL DEFAULT 'learning', -- 'learning' | 'mastered'
+    review_count INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_vocab_book_status ON vocab_book(status);
+CREATE INDEX IF NOT EXISTS idx_vocab_book_created ON vocab_book(created_at DESC);
