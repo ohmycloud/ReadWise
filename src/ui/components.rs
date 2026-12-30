@@ -4,13 +4,14 @@ use nsh_base::{SliderValue, slider};
 use nsh_core::LineHeight;
 use nsh_core::element::input;
 use nsh_core::prelude::*;
-use readwise_core::settings::ReaderFont;
+use readwise_core::settings::{PronunciationAccent, ReaderFont};
 
 use crate::icons::{self, icon};
 use crate::palette::{
     DEFAULT_READER_FONT_SIZE, hex_to_hsla, hex_to_hsla_alpha, is_m3_mobile,
     monogram_cover_palette, reader_font_family,
 };
+use crate::services::tts::speak_text;
 use crate::state::AppState;
 
 /// Copy text to the native OS clipboard, properly awaiting the NSH Answer.
@@ -21,6 +22,152 @@ pub fn copy_to_clipboard(text: impl Into<String>) {
             let _ = set_clipboard_text(text).await;
         });
     });
+}
+
+/// Subtle circular copy-word icon button positioned immediately beside a word headword.
+pub fn inline_word_copy_btn(state: AppState, word: String, test_id: Option<&str>) -> View {
+    let mut btn = view()
+        .w(px(28.0))
+        .h(px(28.0))
+        .flex_shrink(0.0)
+        .rounded(px(999.0))
+        .items_center()
+        .justify_center()
+        .hover(move |s| s.bg(state.palette().accent_soft))
+        .active(|s| s.opacity(0.72))
+        .cursor(Cursor::Pointer)
+        .on_press(move || {
+            copy_to_clipboard(word.clone());
+            state.show_toast(state.t("copied"), false);
+        })
+        .child(icon(icons::COPY, 14.5, move || {
+            AdaptiveColor::from(state.palette().text_subtle)
+        }));
+    if let Some(tid) = test_id {
+        btn = btn.test_id(tid);
+    }
+    btn
+}
+
+/// Option A Dictionary Pronunciation Row: optional IPA phonetic + independent one-tap
+/// US (`🔊 美` / `🔊 US`) and UK (`🔊 英` / `🔊 UK`) speaker capsules.
+/// Eliminates duplicate speaker buttons while making both accents immediately playable.
+pub fn dual_accent_pronunciation_row(
+    state: AppState,
+    word: String,
+    phonetic: String,
+    centered: bool,
+    test_id_prefix: Option<&str>,
+) -> View {
+    let m3 = is_m3_mobile();
+    let accent_pill = |accent: PronunciationAccent, suffix: &str| {
+        let w = word.clone();
+        let is_active = move || state.accent_pref.get() == accent;
+        let label = move || match (accent, state.is_english()) {
+            (PronunciationAccent::Us, true) => "US",
+            (PronunciationAccent::Us, false) => "美",
+            (PronunciationAccent::Uk, true) => "UK",
+            (PronunciationAccent::Uk, false) => "英",
+        };
+        let mut pill = view()
+            .flex_row()
+            .items_center()
+            .justify_center()
+            .gap(px(4.0))
+            .h(px(26.0))
+            .pl(px(8.0))
+            .pr(px(10.0))
+            .rounded(px(999.0))
+            .bg(move || {
+                let p = state.palette();
+                if is_active() {
+                    if m3 { p.m3.primary_container } else { p.accent_soft }
+                } else if m3 {
+                    p.m3.surface_container_high
+                } else {
+                    p.field
+                }
+            })
+            .border_1()
+            .border_color(move || {
+                let p = state.palette();
+                if is_active() {
+                    if m3 { p.m3.primary.opacity(0.35) } else { p.accent.opacity(0.35) }
+                } else if m3 {
+                    p.m3.outline_variant
+                } else {
+                    p.border
+                }
+            })
+            .hover(|s| s.opacity(0.86))
+            .active(|s| s.opacity(0.72))
+            .cursor(Cursor::Pointer)
+            .on_press(move || {
+                state.set_pronunciation_accent(accent);
+                speak_text(w.clone(), accent);
+            })
+            .child(icon(icons::VOLUME, 13.0, move || {
+                let p = state.palette();
+                AdaptiveColor::from(if is_active() {
+                    if m3 { p.m3.on_primary_container } else { p.accent }
+                } else if m3 {
+                    p.m3.on_surface_variant
+                } else {
+                    p.text_muted
+                })
+            }))
+            .child(
+                text(label)
+                    .text_size(px(12.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(move || {
+                        let p = state.palette();
+                        if is_active() {
+                            if m3 { p.m3.on_primary_container } else { p.accent }
+                        } else if m3 {
+                            p.m3.on_surface_variant
+                        } else {
+                            p.text_muted
+                        }
+                    }),
+            );
+        if let Some(prefix) = test_id_prefix {
+            pill = pill.test_id(&format!("{prefix}-{suffix}"));
+        }
+        pill
+    };
+
+    let ipa_word = word.clone();
+    let mut row = view()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .when(centered, |v| v.justify_center())
+        .gap(px(8.0));
+
+    if !phonetic.is_empty() {
+        let mut ipa_text = text(phonetic)
+            .text_size(px(13.5))
+            .text_color(move || {
+                let p = state.palette();
+                if m3 { p.m3.on_surface_variant } else { p.text_muted }
+            });
+        if let Some(prefix) = test_id_prefix {
+            ipa_text = ipa_text.test_id(&format!("{prefix}-phonetic"));
+        }
+        row = row.child(
+            view()
+                .cursor(Cursor::Pointer)
+                .hover(|s| s.opacity(0.78))
+                .on_press(move || {
+                    speak_text(ipa_word.clone(), state.accent_pref.get_untracked());
+                })
+                .child(ipa_text),
+        );
+    }
+
+    row.child(accent_pill(PronunciationAccent::Us, "speak-us"))
+        .child(accent_pill(PronunciationAccent::Uk, "speak-uk"))
 }
 
 /// Open an external URL in the system browser, properly awaiting the NSH Answer.

@@ -15,8 +15,9 @@ use crate::palette::is_m3_mobile;
 use crate::services::tts::speak_text;
 use crate::state::{AppState, VocabFilter};
 use crate::ui::components::{
-    card_box, copy_to_clipboard, danger_btn, ghost_btn, icon_btn, m3_bottom_sheet, m3_filter_chip,
-    m3_search_bar, m3_tonal_icon_circle, modal_shell, pill_chip, primary_btn, secondary_btn,
+    card_box, danger_btn, dual_accent_pronunciation_row, ghost_btn, icon_btn,
+    inline_word_copy_btn, m3_bottom_sheet, m3_filter_chip, m3_search_bar, modal_shell, pill_chip,
+    primary_btn, secondary_btn,
 };
 
 /// Render dictionary/vocab gloss definitions with one clean row per part-of-speech (`n.`, `v.`,
@@ -593,10 +594,8 @@ fn vocab_detail_modal(state: AppState) -> Overlay {
         .as_deref()
         .and_then(|bid| state.shelf.get_untracked().into_iter().find(|b| b.id == bid));
 
-    let word_speak = entry.word.clone();
-    let word_speak_ipa = entry.word.clone();
-    let word_accent = entry.word.clone();
     let word_copy = entry.word.clone();
+    let word_pron = entry.word.clone();
     let phonetic = lookup(&entry.word, &entry.lemma)
         .filter(|d| !d.phonetic.is_empty())
         .map(|d| {
@@ -617,9 +616,11 @@ fn vocab_detail_modal(state: AppState) -> Overlay {
         view()
             .p(px(if m3 { 20.0 } else { 22.0 }))
             .gap(px(14.0))
+            // Option A Header: Row 1 = Word + inline Copy on left, Close on right;
+            // Row 2 = IPA phonetic + independent [🔊 美] [🔊 英] dual-accent capsules.
             .child(
                 view()
-                    .gap(px(4.0))
+                    .gap(px(7.0))
                     .child(
                         view()
                             .flex_row()
@@ -632,106 +633,33 @@ fn vocab_detail_modal(state: AppState) -> Overlay {
                                     .min_w(px(0.0))
                                     .flex_row()
                                     .items_center()
-                                    .gap(px(10.0))
+                                    .gap(px(6.0))
                                     .child(
                                         text(entry.word.clone())
+                                            .test_id("vocab-detail-word")
                                             .text_size(px(if m3 { 24.0 } else { 22.0 }))
                                             .font_weight(FontWeight::BOLD)
                                             .text_color(move || state.palette().text),
-                                    ),
-                            )
-                            .child(
-                                view()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap(px(6.0))
-                                    .child(
-                                        view()
-                                            .test_id("vocab-detail-accent-btn")
-                                            .px(px(8.0))
-                                            .py(px(3.5))
-                                            .rounded(px(999.0))
-                                            .bg(move || {
-                                                let p = state.palette();
-                                                if m3 { p.m3.surface_container_high } else { p.field }
-                                            })
-                                            .border_1()
-                                            .border_color(move || state.palette().border_subtle)
-                                            .hover(|s| s.opacity(0.84))
-                                            .cursor(Cursor::Pointer)
-                                            .on_press(move || {
-                                                let next = state.accent_pref.get_untracked().toggle();
-                                                state.set_pronunciation_accent(next);
-                                                speak_text(word_accent.clone(), next);
-                                            })
-                                            .child(
-                                                text(move || {
-                                                    state
-                                                        .accent_pref
-                                                        .get()
-                                                        .short_label(state.is_english())
-                                                })
-                                                .text_size(px(11.5))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(move || state.palette().accent),
-                                            ),
                                     )
-                                    .child(if m3 {
-                                        m3_tonal_icon_circle(state, icons::COPY, 16.0, move || {
-                                            copy_to_clipboard(word_copy.clone());
-                                            state.show_toast(state.t("copied"), false);
-                                        })
-                                        .test_id("vocab-detail-copy-btn")
-                                    } else {
-                                        icon_btn(state, icons::COPY, 15.0, false, move || {
-                                            copy_to_clipboard(word_copy.clone());
-                                            state.show_toast(state.t("copied"), false);
-                                        })
-                                        .test_id("vocab-detail-copy-btn")
-                                    })
-                                    .child(if m3 {
-                                        m3_tonal_icon_circle(state, icons::VOLUME, 17.0, move || {
-                                            speak_text(
-                                                word_speak.clone(),
-                                                state.accent_pref.get_untracked(),
-                                            );
-                                        })
-                                    } else {
-                                        icon_btn(state, icons::VOLUME, 16.0, false, move || {
-                                            speak_text(
-                                                word_speak.clone(),
-                                                state.accent_pref.get_untracked(),
-                                            );
-                                        })
-                                    })
-                                    .when(!m3, |v| {
-                                        v.child(icon_btn(state, icons::CLOSE, 15.0, false, move || {
-                                            state.vocab_menu_lemma.set(None);
-                                        }))
-                                    }),
-                            ),
+                                    .child(inline_word_copy_btn(
+                                        state,
+                                        word_copy,
+                                        Some("vocab-detail-copy-btn"),
+                                    )),
+                            )
+                            .when(!m3, |v| {
+                                v.child(icon_btn(state, icons::CLOSE, 15.0, false, move || {
+                                    state.vocab_menu_lemma.set(None);
+                                }))
+                            }),
                     )
-                    .when(!phonetic.is_empty(), |v| {
-                        v.child(
-                            view()
-                                .flex_row()
-                                .items_center()
-                                .cursor(Cursor::Pointer)
-                                .hover(|s| s.opacity(0.78))
-                                .on_press(move || {
-                                    speak_text(
-                                        word_speak_ipa.clone(),
-                                        state.accent_pref.get_untracked(),
-                                    );
-                                })
-                                .child(
-                                    text(phonetic)
-                                        .test_id("vocab-detail-phonetic")
-                                        .text_size(px(13.5))
-                                        .text_color(move || state.palette().text_muted),
-                                ),
-                        )
-                    }),
+                    .child(dual_accent_pronunciation_row(
+                        state,
+                        word_pron,
+                        phonetic,
+                        false,
+                        Some("vocab-detail"),
+                    )),
             )
             .child(
                 view()
@@ -1062,8 +990,8 @@ pub fn review_stage_overlay(state: AppState) -> Overlay {
                     .as_deref()
                     .and_then(|bid| state.shelf.get().into_iter().find(|b| b.id == bid));
 
-                let word_speak = entry.word.clone();
-                let word_accent = entry.word.clone();
+                let word_pron = entry.word.clone();
+                let word_copy_rev = entry.word.clone();
                 let ctx_opt = entry
                     .context_sentence
                     .clone()
@@ -1171,80 +1099,35 @@ pub fn review_stage_overlay(state: AppState) -> Overlay {
                                     .w_full()
                                     .p(px(28.0))
                                     .gap(px(18.0))
-                                    // Word + Phonetic + TTS + Accent
+                                    // Option A Word + inline Copy + Dual-accent US/UK capsules
                                     .child(
                                         view()
                                             .items_center()
-                                            .gap(px(8.0))
-                                            .child(
-                                                text(entry.word.clone())
-                                                    .text_size(px(32.0))
-                                                    .font_weight(FontWeight::BOLD)
-                                                    .text_color(move || state.palette().text),
-                                            )
+                                            .gap(px(10.0))
                                             .child(
                                                 view()
                                                     .flex_row()
                                                     .items_center()
-                                                    .gap(px(10.0))
-                                                    .when(!phonetic.is_empty(), |v| {
-                                                        v.child(
-                                                            text(phonetic)
-                                                                .text_size(px(14.5))
-                                                                .text_color(move || {
-                                                                    state.palette().text_muted
-                                                                }),
-                                                        )
-                                                    })
-                                                    .child(icon_btn(
-                                                        state,
-                                                        icons::VOLUME,
-                                                        16.0,
-                                                        false,
-                                                        move || {
-                                                            speak_text(
-                                                                word_speak.clone(),
-                                                                state.accent_pref.get_untracked(),
-                                                            );
-                                                        },
-                                                    ))
+                                                    .gap(px(6.0))
                                                     .child(
-                                                        view()
-                                                            .px(px(8.0))
-                                                            .py(px(3.0))
-                                                            .rounded(px(999.0))
-                                                            .bg(move || state.palette().field)
-                                                            .cursor(Cursor::Pointer)
-                                                            .on_press(move || {
-                                                                let next = state
-                                                                    .accent_pref
-                                                                    .get_untracked()
-                                                                    .toggle();
-                                                                state.set_pronunciation_accent(
-                                                                    next,
-                                                                );
-                                                                speak_text(
-                                                                    word_accent.clone(),
-                                                                    next,
-                                                                );
-                                                            })
-                                                            .child(
-                                                                text(move || {
-                                                                    state
-                                                                        .accent_pref
-                                                                        .get()
-                                                                        .short_label(
-                                                                            state.is_english(),
-                                                                        )
-                                                                })
-                                                                .text_size(px(11.5))
-                                                                .font_weight(FontWeight::SEMIBOLD)
-                                                                .text_color(move || {
-                                                                    state.palette().accent
-                                                                }),
-                                                            ),
-                                                    ),
-                                            ),
+                                                        text(entry.word.clone())
+                                                            .text_size(px(32.0))
+                                                            .font_weight(FontWeight::BOLD)
+                                                            .text_color(move || state.palette().text),
+                                                    )
+                                                    .child(inline_word_copy_btn(
+                                                        state,
+                                                        word_copy_rev,
+                                                        None,
+                                                    )),
+                                            )
+                                            .child(dual_accent_pronunciation_row(
+                                                state,
+                                                word_pron,
+                                                phonetic,
+                                                true,
+                                                Some("review-card"),
+                                            )),
                                     )
                                     // Source book + Context sentence
                                     .when_some(ctx_opt, |v, ctx| {

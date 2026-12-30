@@ -20,12 +20,11 @@ use crate::state::{
     AppState, CustomiseTab, FocusStyle, LightboxImage, ReaderPopover,
 };
 use crate::ui::components::{
-    copy_to_clipboard, editorial_slider, font_picker_dropdown, ghost_btn, gloss_bg_row,
-    gloss_color_row, gloss_live_preview, highlight_color_row, icon_btn, m3_bottom_sheet,
-    m3_segmented_bar, m3_segmented_item, m3_tonal_icon_circle, modal_shell,
-    note_dash_thickness_control, open_external_url,
-    pen_color_row, pill_chip, primary_btn, secondary_btn, segmented_option, segmented_strip,
-    text_field, word_bg_row, word_color_row,
+    copy_to_clipboard, dual_accent_pronunciation_row, editorial_slider, font_picker_dropdown,
+    ghost_btn, gloss_bg_row, gloss_color_row, gloss_live_preview, highlight_color_row, icon_btn,
+    inline_word_copy_btn, m3_bottom_sheet, m3_segmented_bar, m3_segmented_item, modal_shell,
+    note_dash_thickness_control, open_external_url, pen_color_row, pill_chip, primary_btn,
+    secondary_btn, segmented_option, segmented_strip, text_field, word_bg_row, word_color_row,
 };
 
 pub fn active_reader_popover(state: AppState) -> Overlay {
@@ -1901,8 +1900,7 @@ pub fn word_card_overlay(state: AppState) -> Overlay {
     let ctx = card.context.clone();
     let content = card.content.clone();
 
-    let word_speak = word.clone();
-    let word_accent = word.clone();
+    let word_pron = word.clone();
     let ctx_speak = ctx.clone();
     let lemma_known = lemma.clone();
     let word_vocab = word.clone();
@@ -1923,97 +1921,56 @@ pub fn word_card_overlay(state: AppState) -> Overlay {
                     .pt(px(6.0))
                     .pb(px(20.0))
                     .gap(px(14.0))
-                    // Option A Phone #3 Word Header: Bold word + IPA + Accent/POS pills + circular tonal speaker
+                    // Option A Unified Word Header: Word + inline Copy + POS badge;
+                    // Row 2 = IPA phonetic + independent [🔊 美] [🔊 英] dual-accent capsules.
                     .child(
                         view()
-                            .flex_row()
-                            .items_start()
-                            .justify_between()
-                            .gap(px(12.0))
+                            .gap(px(8.0))
                             .child(
                                 view()
-                                    .flex_1()
-                                    .min_w(px(0.0))
-                                    .gap(px(4.0))
+                                    .flex_row()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap(px(8.0))
                                     .child(
                                         text(word.clone())
                                             .text_size(px(25.0))
                                             .font_weight(FontWeight::BOLD)
                                             .text_color(move || state.palette().m3.on_surface),
                                     )
-                                    .child(
-                                        view()
-                                            .flex_row()
-                                            .items_center()
-                                            .flex_wrap()
-                                            .gap(px(8.0))
-                                            .when(!content.phonetic.is_empty(), |v| {
-                                                v.child(
-                                                    text(content.phonetic.clone())
-                                                        .text_size(px(13.5))
+                                    .child(inline_word_copy_btn(
+                                        state,
+                                        word_copy.clone(),
+                                        Some("word-card-copy-btn"),
+                                    ))
+                                    .when(!content.part_of_speech.is_empty(), |v| {
+                                        v.child(
+                                            view()
+                                                .px(px(8.0))
+                                                .py(px(2.5))
+                                                .rounded(px(999.0))
+                                                .bg(move || state.palette().m3.primary_container)
+                                                .child(
+                                                    text(content.part_of_speech.clone())
+                                                        .text_size(px(11.0))
+                                                        .font_weight(FontWeight::MEDIUM)
                                                         .text_color(move || {
-                                                            state.palette().m3.on_surface_variant
-                                                        }),
-                                                )
-                                            })
-                                            .child(
-                                                view()
-                                                    .px(px(9.0))
-                                                    .py(px(3.0))
-                                                    .rounded(px(999.0))
-                                                    .bg(move || {
-                                                        state.palette().m3.surface_container_high
-                                                    })
-                                                    .cursor(Cursor::Pointer)
-                                                    .on_press(move || {
-                                                        let next = state
-                                                            .accent_pref
-                                                            .get_untracked()
-                                                            .toggle();
-                                                        state.set_pronunciation_accent(next);
-                                                        speak_text(word_accent.clone(), next);
-                                                    })
-                                                    .child(
-                                                        text(move || {
                                                             state
-                                                                .accent_pref
-                                                                .get()
-                                                                .short_label(state.is_english())
-                                                        })
-                                                        .text_size(px(11.5))
-                                                        .font_weight(FontWeight::SEMIBOLD)
-                                                        .text_color(move || {
-                                                            state.palette().m3.primary
+                                                                .palette()
+                                                                .m3
+                                                                .on_primary_container
                                                         }),
-                                                    ),
-                                            )
-                                            .when(!content.part_of_speech.is_empty(), |v| {
-                                                v.child(
-                                                    view()
-                                                        .px(px(8.0))
-                                                        .py(px(2.5))
-                                                        .rounded(px(999.0))
-                                                        .bg(move || {
-                                                            state.palette().m3.primary_container
-                                                        })
-                                                        .child(
-                                                            text(content.part_of_speech.clone())
-                                                                .text_size(px(11.0))
-                                                                .font_weight(FontWeight::MEDIUM)
-                                                                .text_color(move || {
-                                                                    state
-                                                                        .palette()
-                                                                        .m3
-                                                                        .on_primary_container
-                                                                }),
-                                                        ),
-                                                )
-                                            }),
-                                    ),
+                                                ),
+                                        )
+                                    }),
                             )
-                            .child(m3_tonal_icon_circle(state, icons::VOLUME, 18.0, move || {
-                                speak_text(word_speak.clone(), state.accent_pref.get_untracked());
-                            })),
+                            .child(dual_accent_pronunciation_row(
+                                state,
+                                word_pron,
+                                content.phonetic.clone(),
+                                false,
+                                Some("word-card"),
+                            )),
                     )
                     // Definitions
                     .child(
@@ -2118,7 +2075,7 @@ pub fn word_card_overlay(state: AppState) -> Overlay {
                                 .flex_1(),
                             ),
                     )
-                    // Secondary utility strip: Dictionary & Copy
+                    // Secondary utility strip: External Dictionary link
                     .child(
                         view()
                             .flex_row()
@@ -2135,14 +2092,6 @@ pub fn word_card_overlay(state: AppState) -> Overlay {
                                     );
                                     open_external_url(url);
                                 },
-                            ))
-                            .child(ghost_btn(
-                                state,
-                                move || state.t("copy_word"),
-                                move || {
-                                    copy_to_clipboard(word_copy.clone());
-                                    state.show_toast(state.t("copied"), false);
-                                },
                             )),
                     ),
             ),
@@ -2156,83 +2105,64 @@ pub fn word_card_overlay(state: AppState) -> Overlay {
         view()
             .p(px(20.0))
             .gap(px(14.0))
-            // Header row: word + Speak + US/UK toggle + POS + close
+            // Option A Header: Row 1 = Word + inline Copy + POS badge on left, Close on right;
+            // Row 2 = IPA phonetic + independent [🔊 美] [🔊 英] dual-accent capsules.
             .child(
                 view()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.0))
+                    .gap(px(7.0))
                     .child(
                         view()
-                            .flex_1()
                             .flex_row()
                             .items_center()
-                            .flex_wrap()
+                            .justify_between()
                             .gap(px(8.0))
                             .child(
-                                text(word.clone())
-                                    .text_size(px(23.0))
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(move || state.palette().text),
-                            )
-                            .child(icon_btn(state, icons::VOLUME, 16.0, false, move || {
-                                speak_text(word_speak.clone(), state.accent_pref.get_untracked());
-                            }))
-                            .child(
                                 view()
-                                    .px(px(8.0))
-                                    .py(px(3.5))
-                                    .rounded(px(999.0))
-                                    .bg(move || state.palette().field)
-                                    .border_1()
-                                    .border_color(move || state.palette().border_subtle)
-                                    .cursor(Cursor::Pointer)
-                                    .on_press(move || {
-                                        let next = state.accent_pref.get_untracked().toggle();
-                                        state.set_pronunciation_accent(next);
-                                        speak_text(word_accent.clone(), next);
-                                    })
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .flex_row()
+                                    .items_center()
+                                    .flex_wrap()
+                                    .gap(px(6.0))
                                     .child(
-                                        text(move || {
-                                            state
-                                                .accent_pref
-                                                .get()
-                                                .short_label(state.is_english())
-                                        })
-                                        .text_size(px(11.5))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(move || state.palette().accent),
-                                    ),
+                                        text(word.clone())
+                                            .text_size(px(23.0))
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(move || state.palette().text),
+                                    )
+                                    .child(inline_word_copy_btn(
+                                        state,
+                                        word_copy,
+                                        Some("word-card-copy-btn"),
+                                    ))
+                                    .when(!content.part_of_speech.is_empty(), |v| {
+                                        v.child(
+                                            view()
+                                                .px(px(7.0))
+                                                .py(px(2.5))
+                                                .rounded(px(6.0))
+                                                .bg(move || state.palette().accent_soft)
+                                                .child(
+                                                    text(content.part_of_speech.clone())
+                                                        .text_size(px(11.0))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(move || state.palette().accent),
+                                                ),
+                                        )
+                                    }),
                             )
-                            .when(!content.part_of_speech.is_empty(), |v| {
-                                v.child(
-                                    view()
-                                        .px(px(7.0))
-                                        .py(px(2.5))
-                                        .rounded(px(6.0))
-                                        .bg(move || state.palette().accent_soft)
-                                        .child(
-                                            text(content.part_of_speech.clone())
-                                                .text_size(px(11.0))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(move || state.palette().accent),
-                                        ),
-                                )
-                            }),
+                            .child(icon_btn(state, icons::CLOSE, 15.0, false, move || {
+                                state.word_card.set(None);
+                            })),
                     )
-                    .child(icon_btn(state, icons::CLOSE, 15.0, false, move || {
-                        state.word_card.set(None);
-                    })),
+                    .child(dual_accent_pronunciation_row(
+                        state,
+                        word_pron,
+                        content.phonetic.clone(),
+                        false,
+                        Some("word-card"),
+                    )),
             )
-            // IPA phonetic
-            .when(!content.phonetic.is_empty(), |v| {
-                v.child(
-                    text(content.phonetic.clone())
-                        .text_size(px(13.5))
-                        .text_color(move || state.palette().text_muted),
-                )
-            })
             // Numbered senses (scrollable up to 8)
             .child(
                 scroll().max_h(px(210.0)).child(
@@ -2348,10 +2278,6 @@ pub fn word_card_overlay(state: AppState) -> Overlay {
                                     url_encode(&word_dict)
                                 );
                                 open_external_url(url);
-                            }))
-                            .child(icon_btn(state, icons::COPY, 15.0, false, move || {
-                                copy_to_clipboard(word_copy.clone());
-                                state.show_toast(state.t("copied"), false);
                             })),
                     ),
             ),

@@ -1297,15 +1297,36 @@ fn vocab_detail_modal_copies_word_and_aligns_wrapped_pos_gloss_rows() {
     cfg.viewport = size(px(900.0), px(640.0));
     let mut app = Headless::start(cfg).expect("start vocab detail harness");
 
-    // 1. Phonetic IPA, US/UK accent pill, and Copy button render in the word card header.
+    // 1. Option A layout: inline Copy sits right beside the word on row 1 (never between
+    //    audio buttons); row 2 holds IPA phonetic + both US (`美`) and UK (`英`) capsules.
+    app.wait_for("id:vocab-detail-word")
+        .expect("headword visible in vocab detail card");
+    app.wait_for("id:vocab-detail-copy-btn")
+        .expect("inline copy word button visible beside headword");
     app.wait_for("id:vocab-detail-phonetic")
         .expect("phonetic IPA rendered in vocab detail card");
     app.wait_for("/nɒd/")
         .expect("dictionary phonetic /nɒd/ displayed for nod");
-    app.wait_for("id:vocab-detail-accent-btn")
-        .expect("US/UK accent toggle pill visible");
-    app.wait_for("id:vocab-detail-copy-btn")
-        .expect("copy word icon button visible");
+    app.wait_for("id:vocab-detail-speak-us")
+        .expect("US pronunciation capsule visible");
+    app.wait_for("id:vocab-detail-speak-uk")
+        .expect("UK pronunciation capsule visible");
+
+    let word_b = app.screen().layout("id:vocab-detail-word").unwrap().unwrap().bounds;
+    let copy_b = app.screen().layout("id:vocab-detail-copy-btn").unwrap().unwrap().bounds;
+    let us_b = app.screen().layout("id:vocab-detail-speak-us").unwrap().unwrap().bounds;
+    let uk_b = app.screen().layout("id:vocab-detail-speak-uk").unwrap().unwrap().bounds;
+    assert!(
+        copy_b.origin.x.0 >= word_b.right().0 && (copy_b.origin.y.0 - word_b.origin.y.0).abs() <= 10.0,
+        "copy button must sit directly beside headword on row 1: word={word_b:?}, copy={copy_b:?}"
+    );
+    assert!(
+        us_b.origin.y.0 > word_b.bottom().0
+            && (us_b.origin.y.0 - uk_b.origin.y.0).abs() <= 2.0
+            && uk_b.origin.x.0 > us_b.right().0,
+        "US and UK pronunciation capsules must sit side-by-side on row 2 below headword: us={us_b:?}, uk={uk_b:?}"
+    );
+
     app.press("id:vocab-detail-copy-btn")
         .expect("click copy word icon button");
     app.wait_for("id:vocab-toast-msg")
