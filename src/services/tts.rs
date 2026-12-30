@@ -1,6 +1,8 @@
 //! Cross-platform offline Text-to-Speech (macOS `say`, Windows PowerShell SAPI, Linux `spd-say`/`espeak`).
 
-use std::sync::{LazyLock, Mutex, OnceLock};
+use std::sync::{LazyLock, Mutex};
+#[cfg(target_os = "macos")]
+use std::sync::OnceLock;
 
 use readwise_core::settings::PronunciationAccent;
 
@@ -14,6 +16,7 @@ fn sanitize_tts_text(text: &str) -> String {
     text.replace(['【', '】'], "").trim().to_string()
 }
 
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 fn text_contains_cjk(text: &str) -> bool {
     text.chars().any(|ch| {
         matches!(
@@ -94,6 +97,8 @@ pub fn speak_text(text: String, accent: PronunciationAccent) {
     if cleaned.is_empty() {
         return;
     }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+    let _ = accent;
     #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     std::thread::spawn(move || {
         stop_speaking();

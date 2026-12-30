@@ -18,7 +18,8 @@ use readwise_core::books::AnchoredNote;
 
 use crate::icons::{self, icon};
 use crate::palette::{
-    DEFAULT_READER_FONT_SIZE, NOTE_INK_COLORS, is_m3_mobile, note_ink_color, note_ink_tint,
+    DEFAULT_READER_FONT_SIZE, NOTE_INK_COLORS, canonical_note_ink_key, is_m3_mobile,
+    note_ink_color, note_ink_label, note_ink_tint,
 };
 use crate::services::html_blocks::{BlockKind, InlineNode, ReaderBlock};
 use crate::state::{AppState, NoteComposerState};
@@ -26,8 +27,9 @@ use crate::ui::components::{ghost_btn, primary_btn};
 use crate::ui::reader::{WrappedLine, measure_inline_lines_with_wrap_ratio};
 
 /// Horizontal gutter reserved on each side of the center vertical spine in 2-column mode
-/// (`46px` max ribbon width + `10px` clean breathing room between prose and ribbon).
-pub const TWO_COL_SPINE_GUTTER: f32 = 56.0;
+/// (`46px` max rest ribbon -> `54px` hover-expanded ribbon + `8px` clean breathing room for the
+/// sightline bookmark cue so prose is never touched even when a multi-note ribbon blooms on hover).
+pub const TWO_COL_SPINE_GUTTER: f32 = 62.0;
 
 /// Where a block's colored short-dash note ribbons dock and which side popovers open toward.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,13 +66,14 @@ pub fn max_ribbon_width(cols: usize, compact_mobile: bool) -> f32 {
     }
 }
 
-/// Compute segment widths for notes sharing a single visual line.
+/// Compute segment widths for notes sharing a single visual line at rest.
 ///
-/// - **Single note (`len == 1`)**: smoothly maps note character length into `[16.0, max_ribbon_w]`
+/// - **Single note (`len == 1`)**: smoothly maps note character length into `[min_single, max_w]`
 ///   using a logarithmic curve so brief jottings look short and deep reflections reach `1.0`.
-/// - **Multiple notes on the same line (`len >= 2`)**: proportionally distributes `max_ribbon_w`
-///   by `(1 + chars).ln()` above a clickable minimum floor so **the sum of all segments on that
-///   line equals exactly `1.0 × max_ribbon_w`** with zero gap and zero overflow into the text.
+/// - **Multiple notes on the same line (`len >= 2`)**: scales total ribbon length smoothly within
+///   `[0.65, 1.0] × max_w` by combined note depth (so two tiny 4-char notes stay slightly shorter
+///   than one 140-char deep reflection, while rich multi-note lines reach full `1.0 × max_w`),
+///   proportionally distributing that budget across segments with zero gap and strict `<= 1.0` cap.
 pub fn compute_normalized_dash_widths(char_counts: &[usize], max_ribbon_w: f32) -> Vec<f32> {
     let n = char_counts.len();
     if n == 0 {
@@ -84,8 +87,14 @@ pub fn compute_normalized_dash_widths(char_counts: &[usize], max_ribbon_w: f32) 
         return vec![min_single + t * (max_w - min_single)];
     }
 
-    let min_seg = (max_w / n as f32).min(10.0);
-    let budget = (max_w - min_seg * n as f32).max(0.0);
+    let total_chars: usize = char_counts.iter().sum();
+    let depth_t = ((1.0 + total_chars as f32).ln() / (1.0 + 90.0_f32).ln()).clamp(0.0, 1.0);
+    let budget_ratio = 0.65 + 0.35 * depth_t;
+    let floor_total = (n as f32 * 10.5).min(max_w);
+    let target_total = (max_w * budget_ratio).clamp(floor_total, max_w);
+
+    let min_seg = (target_total / n as f32).min(9.5);
+    let budget = (target_total - min_seg * n as f32).max(0.0);
     let weights: Vec<f32> = char_counts
         .iter()
         .map(|&c| (1.0 + c.max(1) as f32).ln())
@@ -96,6 +105,141 @@ pub fn compute_normalized_dash_widths(char_counts: &[usize], max_ribbon_w: f32) 
         .into_iter()
         .map(|w| min_seg + budget * (w / total_w))
         .collect()
+}
+
+/// Compute accordion-magnified segment widths when the user hovers or focuses `focused_idx` inside
+/// a multi-note ribbon (`len >= 2`). Expands the ribbon modestly outward (staying strictly clear
+/// of prose inside `TWO_COL_SPINE_GUTTER`) and magnifies the focused segment so 3–4 note ribbons
+/// remain effortless to aim and click without mis-tapping neighbors.
+pub fn compute_hover_expanded_dash_widths(
+    char_counts: &[usize],
+    max_ribbon_w: f32,
+    focused_idx: usize,
+) -> Vec<f32> {
+    let n = char_counts.len();
+    if n <= 1 {
+        return compute_normalized_dash_widths(char_counts, max_ribbon_w);
+    }
+    let max_w = max_ribbon_w.max(24.0);
+    // Keep 2-col expanded width <= 54px (safely clear of 62px spine gutter & sightline cue).
+    let expanded_total = if max_w <= 48.0 {
+        (max_w + 8.0).min(54.0)
+    } else {
+        (max_w * 1.24).min(max_w + 18.0)
+    };
+    let min_seg = (expanded_total / n as f32).min(10.0);
+    let budget = (expanded_total - min_seg * n as f32).max(0.0);
+    let weights: Vec<f32> = char_counts
+        .iter()
+        .enumerate()
+        .map(|(i, &c)| {
+            let base = (1.0 + c.max(1) as f32).ln().max(0.8);
+            if i == focused_idx { base * 2.25 } else { base * 0.85 }
+        })
+        .collect();
+    let total_w: f32 = weights.iter().sum::<f32>().max(1e-4);
+    weights
+        .into_iter()
+        .map(|w| min_seg + budget * (w / total_w))
+        .collect()
+}
+
+/// Export a book's anchored margin notes as clean, Obsidian/Notion-ready Markdown grouped by
+/// chapter, including ink color label, timestamp, original passage blockquote, and note body.
+pub fn format_notes_as_markdown(
+    book_title: &str,
+    chapter_titles: &HashMap<usize, String>,
+    notes: &[AnchoredNote],
+    color_filter: Option<&str>,
+    english: bool,
+) -> String {
+    let filtered: Vec<&AnchoredNote> = notes
+        .iter()
+        .filter(|n| {
+            color_filter
+                .is_none_or(|f| canonical_note_ink_key(&n.color) == canonical_note_ink_key(f))
+        })
+        .collect();
+
+    let mut out = String::new();
+    let title = if book_title.trim().is_empty() {
+        if english { "Reading Notes" } else { "读书笔记" }
+    } else {
+        book_title.trim()
+    };
+    let export_ts = Local::now().format("%Y-%m-%d %H:%M").to_string();
+    if english {
+        out.push_str(&format!("# {title} — Reading Notes\n\n"));
+        if let Some(cf) = color_filter {
+            out.push_str(&format!(
+                "> {} note(s) · Filter: {} · Exported {export_ts}\n\n",
+                filtered.len(),
+                note_ink_label(cf, true)
+            ));
+        } else {
+            out.push_str(&format!(
+                "> {} note(s) · Exported {export_ts}\n\n",
+                filtered.len()
+            ));
+        }
+    } else {
+        out.push_str(&format!("# {title} — 读书笔记\n\n"));
+        if let Some(cf) = color_filter {
+            out.push_str(&format!(
+                "> 共 {} 条笔记 · 筛选：{} · 导出于 {export_ts}\n\n",
+                filtered.len(),
+                note_ink_label(cf, false)
+            ));
+        } else {
+            out.push_str(&format!(
+                "> 共 {} 条笔记 · 导出于 {export_ts}\n\n",
+                filtered.len()
+            ));
+        }
+    }
+
+    let mut by_chapter: BTreeMap<usize, Vec<&AnchoredNote>> = BTreeMap::new();
+    for note in filtered {
+        by_chapter.entry(note.chapter).or_default().push(note);
+    }
+
+    for (ch, mut ch_notes) in by_chapter {
+        ch_notes.sort_by_key(|n| (n.start_block, n.start_char, n.created_at));
+        let heading = match chapter_titles.get(&ch) {
+            Some(ct) if !ct.trim().is_empty() => {
+                if english {
+                    format!("## Chapter {} · {}", ch + 1, ct.trim())
+                } else {
+                    format!("## 第 {} 章 · {}", ch + 1, ct.trim())
+                }
+            }
+            _ => {
+                if english {
+                    format!("## Chapter {}", ch + 1)
+                } else {
+                    format!("## 第 {} 章", ch + 1)
+                }
+            }
+        };
+        out.push_str(&heading);
+        out.push_str("\n\n");
+
+        for note in ch_notes {
+            let color_lbl = note_ink_label(&note.color, english);
+            let ts = format_note_timestamp(note.created_at);
+            out.push_str(&format!("### [{color_lbl}] {ts}\n"));
+            let quote = note.quote.trim();
+            if !quote.is_empty() {
+                for qline in quote.lines() {
+                    out.push_str(&format!("> {qline}\n"));
+                }
+                out.push('\n');
+            }
+            out.push_str(note.note.trim());
+            out.push_str("\n\n");
+        }
+    }
+    out
 }
 
 /// Format an epoch-millisecond timestamp cleanly in local time (`YYYY-MM-DD HH:MM`).
@@ -276,6 +420,36 @@ pub fn render_block_row_with_edge_notes(
     max_ribbon_w: f32,
     dock: RibbonDock,
 ) -> AnyElement {
+    render_block_row_with_edge_notes_anchored(
+        state,
+        block,
+        chapter_notes,
+        container_max_w,
+        pad_x,
+        col_width_px,
+        max_block_h,
+        max_ribbon_w,
+        dock,
+        None,
+    )
+}
+
+/// Same as [`render_block_row_with_edge_notes`], optionally attaching `prose_ref` to the
+/// prose wrapper so callers (such as Android text-selection anchoring when native
+/// `SelectableView` omits `page_bounds`) can measure the block's exact on-screen box.
+#[allow(clippy::too_many_arguments)]
+pub fn render_block_row_with_edge_notes_anchored(
+    state: AppState,
+    block: ReaderBlock,
+    chapter_notes: &[AnchoredNote],
+    container_max_w: Option<f32>,
+    pad_x: f32,
+    col_width_px: f32,
+    max_block_h: Option<f32>,
+    max_ribbon_w: f32,
+    dock: RibbonDock,
+    prose_ref: Option<&ElementRef>,
+) -> AnyElement {
     let settings = state.settings.get_untracked();
     let font_size = settings.font_size.unwrap_or(DEFAULT_READER_FONT_SIZE);
     let line_spacing = settings.spacing.plain_line_spacing();
@@ -301,7 +475,7 @@ pub fn render_block_row_with_edge_notes(
             Some(col_width_px),
             max_block_h,
         );
-        return match dock {
+        let mut prose_box = match dock {
             RibbonDock::ScreenRight => {
                 if let Some(max_w) = container_max_w {
                     view()
@@ -310,22 +484,23 @@ pub fn render_block_row_with_edge_notes(
                         .mx(auto())
                         .px(px(pad_x))
                         .child(block_el)
-                        .into_element()
                 } else {
-                    view().w_full().child(block_el).into_element()
+                    view().w_full().child(block_el)
                 }
             }
             RibbonDock::SpineLeft => view()
                 .w_full()
                 .pr(px(TWO_COL_SPINE_GUTTER))
-                .child(block_el)
-                .into_element(),
+                .child(block_el),
             RibbonDock::SpineRight => view()
                 .w_full()
                 .pl(px(TWO_COL_SPINE_GUTTER))
-                .child(block_el)
-                .into_element(),
+                .child(block_el),
         };
+        if let Some(r) = prose_ref {
+            prose_box = prose_box.element_ref(r);
+        }
+        return prose_box.into_element();
     }
 
     // Live CoreText/Parley inline probes measure each note's exact optical midline Y inside
@@ -339,7 +514,7 @@ pub fn render_block_row_with_edge_notes(
         Some((measured_ys, 0.0)),
     );
 
-    let prose_box = match dock {
+    let mut prose_box = match dock {
         RibbonDock::ScreenRight => {
             if let Some(max_w) = container_max_w {
                 view()
@@ -361,6 +536,9 @@ pub fn render_block_row_with_edge_notes(
             .pl(px(TWO_COL_SPINE_GUTTER))
             .child(block_el),
     };
+    if let Some(r) = prose_ref {
+        prose_box = prose_box.element_ref(r);
+    }
 
     let init_h = groups
         .first()
@@ -488,11 +666,27 @@ fn render_line_ribbon(
     let left_anchored = dock.is_left_anchored();
     let char_counts: Vec<usize> = notes.iter().map(|n| n.note.chars().count()).collect();
     let widths = compute_normalized_dash_widths(&char_counts, max_ribbon_w);
+    let expanded_by_focus: std::sync::Arc<[Vec<f32>]> = (0..notes.len())
+        .map(|fi| compute_hover_expanded_dash_widths(&char_counts, max_ribbon_w, fi))
+        .collect::<Vec<_>>()
+        .into();
     let group_ids: Vec<String> = notes.iter().map(|n| n.id.clone()).collect();
     let group_ids_for_whisper = group_ids.clone();
     let group_ids_for_inspector = group_ids.clone();
     let group_notes_for_whisper = notes.clone();
     let group_notes_for_inspector = notes.clone();
+
+    // Index of the currently hovered or inspected segment inside this line's ribbon.
+    let focused_seg_idx = {
+        let ids = group_ids.clone();
+        computed(move || {
+            let target = state
+                .hovered_note_id
+                .get()
+                .or_else(|| state.active_note_id.get())?;
+            ids.iter().position(|id| id == &target)
+        })
+    };
 
     let ribbon_hover_any = {
         let ids = group_ids.clone();
@@ -515,11 +709,10 @@ fn render_line_ribbon(
         .gap(px(0.0));
 
     let seg_count = notes.len();
-    for (idx, (note, seg_w)) in notes.into_iter().zip(widths.into_iter()).enumerate() {
+    for (idx, (note, rest_w)) in notes.into_iter().zip(widths.into_iter()).enumerate() {
         let nid_enter = note.id.clone();
         let nid_leave = note.id.clone();
         let nid_press = note.id.clone();
-        let nid_state = note.id.clone();
         let nid_height = note.id.clone();
         let nid_op = note.id.clone();
         let nid_halo = note.id.clone();
@@ -532,16 +725,24 @@ fn render_line_ribbon(
         let round_left = !left_anchored && is_leftmost;
         let round_right = left_anchored && is_rightmost;
 
-        let is_focused_seg = move || {
-            state.hovered_note_id.get().as_deref() == Some(nid_state.as_str())
-                || state.active_note_id.get().as_deref() == Some(nid_state.as_str())
-        };
+        let exp_for_bar = expanded_by_focus.clone();
+        let exp_for_hit = expanded_by_focus.clone();
 
         let dash_tid = format!("note-dash-{}", note.id);
         let bar_tid = format!("note-dash-bar-{}", note.id);
         let bar = view()
             .test_id(bar_tid.as_str())
-            .w(px(seg_w))
+            .w(move || {
+                let w = if seg_count >= 2 {
+                    focused_seg_idx
+                        .get()
+                        .and_then(|fi| exp_for_bar.get(fi).and_then(|v| v.get(idx)).copied())
+                        .unwrap_or(rest_w)
+                } else {
+                    rest_w
+                };
+                px(w)
+            })
             .h(move || {
                 let base_h = state.settings.get().note_dash_thickness.clamp(1.5, 8.0);
                 let active = state.hovered_note_id.get().as_deref() == Some(nid_height.as_str())
@@ -571,12 +772,22 @@ fn render_line_ribbon(
             })
             .border_color(move || note_ink_tint(&col_halo, state.palette().dark));
 
-        // Generous 22px vertical hit target with 0px horizontal padding/margin so adjacent
-        // segments fuse seamlessly edge-to-edge while staying effortless to hover & click!
+        // Generous 22px vertical hit target with 0px horizontal padding/margin; on multi-note
+        // lines, hovering magnifies the active segment cleanly via accordion expansion!
         let seg_hit = view()
             .test_id(dash_tid.as_str())
             .h(px(22.0))
-            .w(px(seg_w))
+            .w(move || {
+                let w = if seg_count >= 2 {
+                    focused_seg_idx
+                        .get()
+                        .and_then(|fi| exp_for_hit.get(fi).and_then(|v| v.get(idx)).copied())
+                        .unwrap_or(rest_w)
+                } else {
+                    rest_w
+                };
+                px(w)
+            })
             .items_center()
             .justify_center()
             .cursor(Cursor::Pointer)
@@ -595,6 +806,7 @@ fn render_line_ribbon(
                     state.selection.set(None);
                     state.note_composer.set(None);
                     state.hovered_note_id.set(None);
+                    state.active_note_editing.set(false);
                     if already {
                         state.active_note_id.set(None);
                     } else {
@@ -604,7 +816,6 @@ fn render_line_ribbon(
             })
             .child(bar);
 
-        let _ = is_focused_seg;
         segments_row = segments_row.child(seg_hit);
     }
 
@@ -777,7 +988,10 @@ fn render_note_inspector_overlay(
     let original_body = note.note.clone();
 
     let close_card = move || {
-        state.active_note_id.set(None);
+        batch(|| {
+            state.active_note_editing.set(false);
+            state.active_note_id.set(None);
+        });
     };
 
     let card_content = {
@@ -787,6 +1001,7 @@ fn render_note_inspector_overlay(
         let orig_body_for_swatch = original_body.clone();
         let orig_body_for_view = original_body.clone();
         let current_nid_for_sib = note_id.clone();
+        let current_nid_for_pos = note_id.clone();
 
         view()
             .test_id("note-inspector-card")
@@ -803,6 +1018,22 @@ fn render_note_inspector_overlay(
             .border_color(move || state.palette().border)
             .shadow(state.palette().popover_shadow())
             .overflow_hidden()
+            // Horizontal swipe across the inspector card steps directly to prev/next chapter note
+            // (especially handy on Android touchscreens where 3-4 sibling dashes are narrow!).
+            .on_pan_end(move |ev: &PanEvent| {
+                if ev.cancelled || is_editing.get_untracked() || is_confirming_del.get_untracked() {
+                    return;
+                }
+                let dx = ev.translation.x.0;
+                let dy = ev.translation.y.0;
+                if dx.abs() > dy.abs() * 1.2 && (dx.abs() >= 42.0 || ev.velocity_x.abs() >= 380.0) {
+                    if dx < 0.0 || ev.velocity_x < -380.0 {
+                        state.step_active_note(1);
+                    } else {
+                        state.step_active_note(-1);
+                    }
+                }
+            })
             // Top 3.5px ink accent stripe
             .child(
                 view()
@@ -925,6 +1156,7 @@ fn render_note_inspector_overlay(
                                         .on_press(move || {
                                             is_confirming_del.set(false);
                                             is_editing.set(true);
+                                            state.active_note_editing.set(true);
                                         })
                                         .child(icon(icons::NOTES, 14.0, move || {
                                             AdaptiveColor::from(state.palette().text_muted)
@@ -943,6 +1175,7 @@ fn render_note_inspector_overlay(
                                     .cursor(Cursor::Pointer)
                                     .on_press(move || {
                                         is_editing.set(false);
+                                        state.active_note_editing.set(false);
                                         is_confirming_del.set(true);
                                     })
                                     .child(icon(icons::TRASH, 14.0, move || {
@@ -1115,6 +1348,7 @@ fn render_note_inspector_overlay(
                                         draft_body.set(reset_body.clone());
                                         draft_color.set(reset_color.clone());
                                         is_editing.set(false);
+                                        state.active_note_editing.set(false);
                                     },
                                 ))
                                 .child(primary_btn(
@@ -1130,6 +1364,7 @@ fn render_note_inspector_overlay(
                                                 col,
                                             );
                                             is_editing.set(false);
+                                            state.active_note_editing.set(false);
                                         }
                                     },
                                 ))
@@ -1139,6 +1374,65 @@ fn render_note_inspector_overlay(
                         let chars_len = note.note.chars().count();
                         let sibs = siblings.clone();
                         let cur_id = current_nid_for_sib.clone();
+                        let chapter_pos = state.active_note_chapter_position(&current_nid_for_pos);
+                        let nav_group = chapter_pos.filter(|&(_, total)| total > 1).map(
+                            |(pos, total)| {
+                                let has_prev = pos > 1;
+                                let has_next = pos < total;
+                                view()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(2.0))
+                                    .child(
+                                        view()
+                                            .test_id("note-card-prev-btn")
+                                            .w(px(22.0))
+                                            .h(px(22.0))
+                                            .rounded(px(6.0))
+                                            .items_center()
+                                            .justify_center()
+                                            .opacity(if has_prev { 0.88 } else { 0.28 })
+                                            .when(has_prev, |v| {
+                                                v.hover(|s| s.opacity(1.0))
+                                                    .cursor(Cursor::Pointer)
+                                                    .on_press(move || {
+                                                        state.step_active_note(-1);
+                                                    })
+                                            })
+                                            .child(icon(icons::CHEVRON_LEFT, 13.0, move || {
+                                                AdaptiveColor::from(state.palette().text_muted)
+                                            })),
+                                    )
+                                    .child(
+                                        text(format!("{pos}/{total}"))
+                                            .test_id("note-card-pos-badge")
+                                            .text_size(px(11.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(move || state.palette().text_subtle),
+                                    )
+                                    .child(
+                                        view()
+                                            .test_id("note-card-next-btn")
+                                            .w(px(22.0))
+                                            .h(px(22.0))
+                                            .rounded(px(6.0))
+                                            .items_center()
+                                            .justify_center()
+                                            .opacity(if has_next { 0.88 } else { 0.28 })
+                                            .when(has_next, |v| {
+                                                v.hover(|s| s.opacity(1.0))
+                                                    .cursor(Cursor::Pointer)
+                                                    .on_press(move || {
+                                                        state.step_active_note(1);
+                                                    })
+                                            })
+                                            .child(icon(icons::CHEVRON_RIGHT, 13.0, move || {
+                                                AdaptiveColor::from(state.palette().text_muted)
+                                            })),
+                                    )
+                            },
+                        );
+
                         view()
                             .flex_row()
                             .items_center()
@@ -1186,6 +1480,7 @@ fn render_note_inspector_overlay(
                                                         .opacity(if is_cur { 1.0 } else { 0.42 })
                                                         .cursor(Cursor::Pointer)
                                                         .on_press(move || {
+                                                            state.active_note_editing.set(false);
                                                             state.active_note_id.set(Some(
                                                                 sid.clone(),
                                                             ));
@@ -1194,17 +1489,27 @@ fn render_note_inspector_overlay(
                                         )
                                     }),
                             )
-                            .child(ghost_btn(
-                                state,
-                                move || {
-                                    if state.is_english() {
-                                        "Edit"
-                                    } else {
-                                        "编辑"
-                                    }
-                                },
-                                move || is_editing.set(true),
-                            ))
+                            .child(
+                                view()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .when_some(nav_group, |v, nav| v.child(nav))
+                                    .child(ghost_btn(
+                                        state,
+                                        move || {
+                                            if state.is_english() {
+                                                "Edit"
+                                            } else {
+                                                "编辑"
+                                            }
+                                        },
+                                        move || {
+                                            is_editing.set(true);
+                                            state.active_note_editing.set(true);
+                                        },
+                                    )),
+                            )
                             .into_element()
                     })),
             )
@@ -1523,18 +1828,27 @@ mod tests {
     #[test]
     fn multiple_notes_on_same_line_always_sum_to_exactly_one_ribbon_width() {
         let max_w = 64.0;
+        // Brief multi-note lines scale gently in [0.65, 1.0] * max_w (never overshadowing a
+        // deep 140-char single note), while rich multi-note lines saturate cleanly at 1.0 * max_w.
+        let brief_two: f32 = compute_normalized_dash_widths(&[4, 4], max_w).iter().sum();
+        let deep_single = compute_normalized_dash_widths(&[140], max_w)[0];
+        assert!(
+            brief_two >= max_w * 0.65 && brief_two < deep_single,
+            "two tiny 4-char notes ({brief_two:.2}) should stay shorter than one 140-char note ({deep_single:.2})"
+        );
+
         for counts in [
             vec![8usize, 120],
             vec![8, 120, 40],
             vec![2, 15, 60, 200],
-            vec![10, 10, 10, 10, 10],
+            vec![30, 30, 30, 30],
         ] {
             let ws = compute_normalized_dash_widths(&counts, max_w);
             assert_eq!(ws.len(), counts.len());
             let sum: f32 = ws.iter().sum();
             assert!(
                 (sum - max_w).abs() < 0.05,
-                "sum of segments for {counts:?} must equal 1.0 ({max_w}), got {sum:.3} ({ws:?})"
+                "rich multi-note line {counts:?} must saturate at 1.0 ({max_w}), got {sum:.3} ({ws:?})"
             );
             for pair in counts.windows(2).zip(ws.windows(2)) {
                 let ((c1, c2), (w1, w2)) = ((pair.0[0], pair.0[1]), (pair.1[0], pair.1[1]));
@@ -1543,6 +1857,78 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn hover_accordion_expands_focused_segment_while_staying_inside_spine_gutter() {
+        let counts = [12usize, 14, 15, 13];
+        let rest = compute_normalized_dash_widths(&counts, 46.0);
+        let expanded = compute_hover_expanded_dash_widths(&counts, 46.0, 2);
+        let exp_sum: f32 = expanded.iter().sum();
+        assert!(
+            exp_sum <= TWO_COL_SPINE_GUTTER - 8.0 + 0.1,
+            "expanded 2-col ribbon ({exp_sum:.2}) must leave breathing room inside {TWO_COL_SPINE_GUTTER}px spine gutter"
+        );
+        assert!(
+            expanded[2] > rest[2] * 1.45,
+            "focused segment must magnify substantially on hover: rest={:.2}, expanded={:.2}",
+            rest[2],
+            expanded[2]
+        );
+        assert!(
+            expanded.iter().all(|&w| w >= 9.5),
+            "all sibling segments remain comfortably clickable: {expanded:?}"
+        );
+    }
+
+    #[test]
+    fn format_notes_as_markdown_groups_by_chapter_and_respects_color_filter() {
+        let notes = vec![
+            AnchoredNote {
+                id: "a".into(),
+                chapter: 0,
+                start_block: 1,
+                start_char: 0,
+                end_block: 1,
+                end_char: 12,
+                color: "jade".into(),
+                quote: "agent contract".into(),
+                note: "核心架构约束".into(),
+                created_at: 1_798_500_000_000,
+                updated_at: 1_798_500_000_000,
+            },
+            AnchoredNote {
+                id: "b".into(),
+                chapter: 2,
+                start_block: 0,
+                start_char: 5,
+                end_block: 0,
+                end_char: 20,
+                color: "terracotta".into(),
+                quote: "why trace".into(),
+                note: "需要核实延迟开销".into(),
+                created_at: 1_798_500_100_000,
+                updated_at: 1_798_500_100_000,
+            },
+        ];
+        let mut ch_titles = HashMap::new();
+        ch_titles.insert(0, "Foundations".into());
+        ch_titles.insert(2, "Observability".into());
+
+        let md_all = format_notes_as_markdown("Agentic Reliability", &ch_titles, &notes, None, false);
+        assert!(md_all.contains("# Agentic Reliability — 读书笔记"));
+        assert!(md_all.contains("## 第 1 章 · Foundations"));
+        assert!(md_all.contains("## 第 3 章 · Observability"));
+        assert!(md_all.contains("[松绿]"));
+        assert!(md_all.contains("[赭红]"));
+        assert!(md_all.contains("> agent contract"));
+        assert!(md_all.contains("核心架构约束"));
+
+        let md_jade =
+            format_notes_as_markdown("Agentic Reliability", &ch_titles, &notes, Some("jade"), true);
+        assert!(md_jade.contains("1 note(s) · Filter: Jade"));
+        assert!(md_jade.contains("核心架构约束"));
+        assert!(!md_jade.contains("需要核实延迟开销"));
     }
 
     #[test]

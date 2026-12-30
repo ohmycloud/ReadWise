@@ -684,10 +684,25 @@ pub fn parse_gloss_pos_rows(raw: &str) -> Vec<(String, String)> {
     }
 
     let clean_segment = |seg: &str| -> String {
-        seg.trim()
-            .trim_end_matches(|c: char| matches!(c, ';' | '；' | ' ' | '\t' | '\n' | '\r'))
+        let trimmed = seg
             .trim()
-            .to_string()
+            .trim_start_matches(|c: char| matches!(c, ';' | '；' | ':' | '：' | ' ' | '\t'))
+            .trim_end_matches(|c: char| matches!(c, ';' | '；' | ' ' | '\t' | '\n' | '\r'))
+            .trim();
+        let mut out = String::with_capacity(trimmed.len());
+        let mut prev_semi = false;
+        for ch in trimmed.chars() {
+            if matches!(ch, ';' | '；') {
+                if !prev_semi {
+                    out.push(ch);
+                    prev_semi = true;
+                }
+            } else {
+                prev_semi = false;
+                out.push(ch);
+            }
+        }
+        out
     };
 
     let mut rows: Vec<(String, String)> = Vec::new();
@@ -864,6 +879,25 @@ mod tests {
                 "神的，神圣的；宗教的，宗教性的；受尊重的，受崇敬的；不可侵犯的，不容干涉的"
                     .to_string()
             )]
+        );
+
+        let nod = "v. 打盹，打瞌睡；上下晃动；（足球中）顶（球）；一时疏忽；点头，点头示意;; n. 点头，点头同意；被选中，得到许可；打盹；摆动\nv. 点头；打瞌睡；摇动（nod 的过去式）\nadj. 点头的，低垂的；昏昏欲睡的； v. 点头；打盹；摆动（nod 的ing 形式）";
+        assert_eq!(
+            parse_gloss_pos_rows(nod),
+            vec![
+                (
+                    "v.".to_string(),
+                    "打盹，打瞌睡；上下晃动；（足球中）顶（球）；一时疏忽；点头，点头示意"
+                        .to_string()
+                ),
+                (
+                    "n.".to_string(),
+                    "点头，点头同意；被选中，得到许可；打盹；摆动".to_string()
+                ),
+                ("v.".to_string(), "点头；打瞌睡；摇动（nod 的过去式）".to_string()),
+                ("adj.".to_string(), "点头的，低垂的；昏昏欲睡的".to_string()),
+                ("v.".to_string(), "点头；打盹；摆动（nod 的ing 形式）".to_string()),
+            ]
         );
 
         assert_eq!(

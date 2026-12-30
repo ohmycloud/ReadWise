@@ -451,27 +451,50 @@ pub const NOTE_INK_COLORS: &[(&str, &str, &str, &str, &str)] = &[
     ("plum", "烟紫", "Plum", "#85528F", "#BA84C4"),
 ];
 
+/// Normalize any stored note color string (including legacy aliases) to one of the five
+/// canonical `NOTE_INK_COLORS` keys (`terracotta`, `amber`, `jade`, `slate`, `plum`).
+pub fn canonical_note_ink_key(color: &str) -> &'static str {
+    let key = color.trim().to_ascii_lowercase();
+    for &(id, _, _, _, _) in NOTE_INK_COLORS {
+        if key == id {
+            return id;
+        }
+    }
+    match key.as_str() {
+        "yellow" | "orange" => "amber",
+        "green" => "jade",
+        "blue" => "slate",
+        "pink" | "violet" | "purple" => "plum",
+        _ => "terracotta",
+    }
+}
+
+/// Human-readable localized label (`赭红` / `Terracotta`, etc.) for a note ink color.
+pub fn note_ink_label(color: &str, english: bool) -> &'static str {
+    let key = canonical_note_ink_key(color);
+    for &(id, zh, en, _, _) in NOTE_INK_COLORS {
+        if key == id {
+            return if english { en } else { zh };
+        }
+    }
+    if english { "Terracotta" } else { "赭红" }
+}
+
 /// Solid ink color for a right-edge note dash segment / swatch / accent bar.
 pub fn note_ink_color(color: &str, dark: bool) -> Hsla {
-    let key = color.trim().to_ascii_lowercase();
+    let key = canonical_note_ink_key(color);
     for &(id, _, _, light_hex, dark_hex) in NOTE_INK_COLORS {
         if key == id {
             return hex_to_hsla(if dark { dark_hex } else { light_hex });
         }
     }
-    match key.as_str() {
-        "yellow" | "orange" => hex_to_hsla(if dark { "#E8B14A" } else { "#C98A1F" }),
-        "green" => hex_to_hsla(if dark { "#55B893" } else { "#2F7D60" }),
-        "blue" => hex_to_hsla(if dark { "#6BA3E0" } else { "#3C6EA5" }),
-        "pink" | "violet" | "purple" => hex_to_hsla(if dark { "#BA84C4" } else { "#85528F" }),
-        _ => hex_to_hsla(if dark { "#E87456" } else { "#C25338" }),
-    }
+    hex_to_hsla(if dark { "#E87456" } else { "#C25338" })
 }
 
 /// Soft translucent wash used to illuminate anchored prose while hovering or inspecting a note dash.
 pub fn note_ink_tint(color: &str, dark: bool) -> Hsla {
-    let alpha = if dark { 0.28 } else { 0.20 };
-    let key = color.trim().to_ascii_lowercase();
+    let alpha = if dark { 0.31 } else { 0.24 };
+    let key = canonical_note_ink_key(color);
     for &(id, _, _, light_hex, dark_hex) in NOTE_INK_COLORS {
         if key == id {
             return hex_to_hsla_alpha(if dark { dark_hex } else { light_hex }, alpha);

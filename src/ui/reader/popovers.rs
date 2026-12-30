@@ -443,9 +443,14 @@ fn bookmarks_panel(state: AppState) -> AnyElement {
 }
 
 fn notes_panel(state: AppState) -> AnyElement {
+    use std::collections::HashMap;
+
+    use crate::palette::{NOTE_INK_COLORS, canonical_note_ink_key, note_ink_label};
     use crate::ui::reader::notes_margin::{
-        compute_normalized_dash_widths, format_note_timestamp,
+        compute_normalized_dash_widths, format_note_timestamp, format_notes_as_markdown,
     };
+
+    let color_filter: Signal<Option<&'static str>> = signal(None);
 
     view()
         .flex_1()
@@ -459,33 +464,294 @@ fn notes_panel(state: AppState) -> AnyElement {
                     view()
                         .p(px(14.0))
                         .gap(px(14.0))
-                        // Colored short-dash anchored notes index (click to jump + open inspector)
+                        // Colored short-dash anchored notes index (color filter + Markdown export + jump)
                         .child(dynamic(move || {
                             let _rev = state.reader_anchored_notes_rev.get();
-                            let anchored = state
-                                .reader_book
-                                .get()
+                            let active_filter = color_filter.get();
+                            let book_opt = state.reader_book.get();
+                            let anchored = book_opt
+                                .as_ref()
                                 .map(|b| b.all_anchored_notes())
                                 .unwrap_or_default();
                             if anchored.is_empty() {
                                 return view().into_element();
                             }
-                            let count = anchored.len();
-                            view()
-                                .gap(px(8.0))
-                                .child(
-                                    text(move || {
-                                        if state.is_english() {
-                                            format!("Margin Notes ({count})")
-                                        } else {
-                                            format!("彩色短线笔记 ({count})")
-                                        }
+                            let total_count = anchored.len();
+                            let mut color_counts: HashMap<&'static str, usize> = HashMap::new();
+                            for n in &anchored {
+                                *color_counts
+                                    .entry(canonical_note_ink_key(&n.color))
+                                    .or_insert(0) += 1;
+                            }
+                            let filtered: Vec<_> = anchored
+                                .iter()
+                                .filter(|n| {
+                                    active_filter.is_none_or(|f| {
+                                        canonical_note_ink_key(&n.color) == f
                                     })
-                                    .text_size(px(12.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(move || state.palette().text_muted),
+                                })
+                                .cloned()
+                                .collect();
+                            let shown_count = filtered.len();
+
+                            let notes_for_export = anchored.clone();
+                            let book_title_export = book_opt
+                                .as_ref()
+                                .map(|b| b.title())
+                                .unwrap_or_default();
+                            let toc_for_export: HashMap<usize, String> = book_opt
+                                .as_ref()
+                                .map(|b| {
+                                    let mut map = HashMap::new();
+                                    for entry in b.toc() {
+                                        map.entry(entry.chapter).or_insert(entry.title);
+                                    }
+                                    map
+                                })
+                                .unwrap_or_default();
+
+                            view()
+                                .gap(px(9.0))
+                                // Section header + one-click Markdown Export CTA
+                                .child(
+                                    view()
+                                        .flex_row()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap(px(8.0))
+                                        .child(
+                                            text(move || {
+                                                if state.is_english() {
+                                                    if active_filter.is_some() {
+                                                        format!(
+                                                            "Margin Notes ({shown_count}/{total_count})"
+                                                        )
+                                                    } else {
+                                                        format!("Margin Notes ({total_count})")
+                                                    }
+                                                } else if active_filter.is_some() {
+                                                    format!(
+                                                        "彩色短线笔记 ({shown_count}/{total_count})"
+                                                    )
+                                                } else {
+                                                    format!("彩色短线笔记 ({total_count})")
+                                                }
+                                            })
+                                            .text_size(px(12.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(move || state.palette().text_muted),
+                                        )
+                                        .child(
+                                            view()
+                                                .test_id("export-notes-md-btn")
+                                                .flex_row()
+                                                .items_center()
+                                                .gap(px(4.0))
+                                                .px(px(8.0))
+                                                .py(px(4.0))
+                                                .rounded(px(7.0))
+                                                .bg(move || state.palette().field)
+                                                .border_1()
+                                                .border_color(move || state.palette().border_subtle)
+                                                .hover(|s| s.opacity(0.82))
+                                                .cursor(Cursor::Pointer)
+                                                .on_press(move || {
+                                                    let en = state.is_english();
+                                                    let md = format_notes_as_markdown(
+                                                        &book_title_export,
+                                                        &toc_for_export,
+                                                        &notes_for_export,
+                                                        active_filter,
+                                                        en,
+                                                    );
+                                                    copy_to_clipboard(md);
+                                                    let msg = if en {
+                                                        format!(
+                                                            "Copied {shown_count} note(s) as Markdown ✓"
+                                                        )
+                                                    } else {
+                                                        format!(
+                                                            "已复制 {shown_count} 条笔记 (Markdown) ✓"
+                                                        )
+                                                    };
+                                                    state.show_toast(msg, false);
+                                                })
+                                                .child(icon(icons::COPY, 11.5, move || {
+                                                    AdaptiveColor::from(state.palette().accent)
+                                                }))
+                                                .child(
+                                                    text(move || state.t("export_notes_markdown"))
+                                                        .text_size(px(11.0))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(move || state.palette().accent),
+                                                ),
+                                        ),
                                 )
-                                .children(anchored.into_iter().map(|note| {
+                                // Five-ink color semantics filter strip
+                                .child(
+                                    view()
+                                        .flex_row()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .gap(px(5.0))
+                                        .child(
+                                            view()
+                                                .test_id("notes-filter-all")
+                                                .px(px(8.0))
+                                                .py(px(3.5))
+                                                .rounded(px(999.0))
+                                                .bg(move || {
+                                                    if active_filter.is_none() {
+                                                        state.palette().accent_soft
+                                                    } else {
+                                                        state.palette().field
+                                                    }
+                                                })
+                                                .border_1()
+                                                .border_color(move || {
+                                                    if active_filter.is_none() {
+                                                        state.palette().accent.opacity(0.55)
+                                                    } else {
+                                                        state.palette().border_subtle
+                                                    }
+                                                })
+                                                .hover(|s| s.opacity(0.84))
+                                                .cursor(Cursor::Pointer)
+                                                .on_press(move || color_filter.set(None))
+                                                .child(
+                                                    text(move || {
+                                                        format!(
+                                                            "{} {total_count}",
+                                                            state.t("all")
+                                                        )
+                                                    })
+                                                    .text_size(px(11.0))
+                                                    .font_weight(if active_filter.is_none() {
+                                                        FontWeight::SEMIBOLD
+                                                    } else {
+                                                        FontWeight::MEDIUM
+                                                    })
+                                                    .text_color(move || {
+                                                        if active_filter.is_none() {
+                                                            state.palette().accent
+                                                        } else {
+                                                            state.palette().text_muted
+                                                        }
+                                                    }),
+                                                ),
+                                        )
+                                        .children(NOTE_INK_COLORS.iter().map(
+                                            move |&(cid, _, _, _, _)| {
+                                                let cnt = color_counts.get(cid).copied().unwrap_or(0);
+                                                let is_sel = active_filter == Some(cid);
+                                                let tid = format!("notes-filter-{cid}");
+                                                view()
+                                                    .test_id(tid.as_str())
+                                                    .flex_row()
+                                                    .items_center()
+                                                    .gap(px(4.0))
+                                                    .px(px(7.5))
+                                                    .py(px(3.5))
+                                                    .rounded(px(999.0))
+                                                    .bg(move || {
+                                                        if is_sel {
+                                                            crate::palette::note_ink_tint(
+                                                                cid,
+                                                                state.palette().dark,
+                                                            )
+                                                        } else {
+                                                            state.palette().field
+                                                        }
+                                                    })
+                                                    .border_1()
+                                                    .border_color(move || {
+                                                        if is_sel {
+                                                            note_ink_color(
+                                                                cid,
+                                                                state.palette().dark,
+                                                            )
+                                                        } else {
+                                                            state.palette().border_subtle
+                                                        }
+                                                    })
+                                                    .opacity(if cnt == 0 && !is_sel {
+                                                        0.42
+                                                    } else {
+                                                        1.0
+                                                    })
+                                                    .hover(|s| s.opacity(0.86))
+                                                    .cursor(Cursor::Pointer)
+                                                    .on_press(move || {
+                                                        if color_filter.get_untracked() == Some(cid)
+                                                        {
+                                                            color_filter.set(None);
+                                                        } else {
+                                                            color_filter.set(Some(cid));
+                                                        }
+                                                    })
+                                                    .child(
+                                                        view()
+                                                            .w(px(7.5))
+                                                            .h(px(7.5))
+                                                            .rounded(px(999.0))
+                                                            .bg(move || {
+                                                                note_ink_color(
+                                                                    cid,
+                                                                    state.palette().dark,
+                                                                )
+                                                            }),
+                                                    )
+                                                    .child(
+                                                        text(move || {
+                                                            if cnt > 0 {
+                                                                format!("{cnt}")
+                                                            } else {
+                                                                note_ink_label(
+                                                                    cid,
+                                                                    state.is_english(),
+                                                                )
+                                                                .to_string()
+                                                            }
+                                                        })
+                                                        .text_size(px(11.0))
+                                                        .font_weight(if is_sel {
+                                                            FontWeight::SEMIBOLD
+                                                        } else {
+                                                            FontWeight::NORMAL
+                                                        })
+                                                        .text_color(move || {
+                                                            if is_sel {
+                                                                note_ink_color(
+                                                                    cid,
+                                                                    state.palette().dark,
+                                                                )
+                                                            } else {
+                                                                state.palette().text_muted
+                                                            }
+                                                        }),
+                                                    )
+                                            },
+                                        )),
+                                )
+                                .when(filtered.is_empty(), |v| {
+                                    v.child(
+                                        view()
+                                            .py(px(18.0))
+                                            .items_center()
+                                            .child(
+                                                text(move || {
+                                                    if state.is_english() {
+                                                        "No notes in this color"
+                                                    } else {
+                                                        "该颜色下暂无笔记"
+                                                    }
+                                                })
+                                                .text_size(px(12.0))
+                                                .text_color(move || state.palette().text_subtle),
+                                            ),
+                                    )
+                                })
+                                .children(filtered.into_iter().map(|note| {
                                     let nid_jump = note.id.clone();
                                     let nid_del = note.id.clone();
                                     let ch = note.chapter;
@@ -527,7 +793,13 @@ fn notes_panel(state: AppState) -> AnyElement {
                                                         .child(
                                                             view()
                                                                 .w(px(dash_w))
-                                                                .h(px(4.0))
+                                                                .h(move || {
+                                                                    px(state
+                                                                        .settings
+                                                                        .get()
+                                                                        .note_dash_thickness
+                                                                        .clamp(1.5, 8.0))
+                                                                })
                                                                 .rounded(px(999.0))
                                                                 .bg(move || {
                                                                     note_ink_color(
@@ -2124,6 +2396,29 @@ pub(crate) fn preferred_selection_placement(
     }
 }
 
+/// Mobile / Android selection toolbar placement & vertical clearance offset:
+/// Android's native `ActionMode` bar (`复制 | 全选 | 分享`) floats directly **above**
+/// the selection (~54dp) while teardrop drag handles hang ~26dp **below** it.
+/// Prefer anchoring cleanly **below** the handles (`offset = 30dp`) so the toolbar stays
+/// right next to the selected word without colliding with Android's system menu; flip
+/// above with extra clearance (`offset = 62dp`) when selecting near the bottom edge.
+pub(crate) fn preferred_selection_placement_mobile(
+    anchor: Bounds<Points>,
+    viewport: Size<Points>,
+    expanded: bool,
+) -> (Placement, f32) {
+    let footer_reserve = 52.0_f32;
+    let header_reserve = 58.0_f32;
+    let room_below = (viewport.height.0 - footer_reserve) - (anchor.origin.y.0 + anchor.size.height.0);
+    let room_above = anchor.origin.y.0 - header_reserve;
+    let needed_below = if expanded { 188.0 } else { 132.0 };
+    if room_below >= needed_below || room_below >= room_above {
+        (Placement::Bottom, 30.0)
+    } else {
+        (Placement::Top, 62.0)
+    }
+}
+
 /// Extract a single clean English word from a text selection (stripping surrounding quotes or
 /// punctuation such as `"week)."` or `"“resilience,”"`), matching `readwise-makepad`.
 pub(crate) fn extract_single_english_word(raw: &str) -> Option<String> {
@@ -2228,11 +2523,13 @@ pub fn selection_toolbar_overlay(state: AppState) -> Overlay {
     let ai_mode_sig = computed(move || state.selection.get().is_some_and(|s| s.ai_mode));
     let more_open_sig =
         computed(move || state.selection.get().is_some_and(|s| s.more_open && !s.ai_mode));
+    let is_compact_bar = computed(move || is_m3_mobile() || window().width < px(520.0));
 
     let card = view()
         .items_center()
-        .max_w(move || px((window().width.0 - 24.0).clamp(320.0, 680.0)))
+        .max_w(move || px((window().width.0 - 20.0).clamp(288.0, 680.0)))
         .child(dynamic(move || {
+            let compact = is_compact_bar.get();
             if ai_mode_sig.get() {
                 let draft = signal(sel_ai_input.clone());
                 let send_custom = send_ai_prompt.clone();
@@ -2262,7 +2559,8 @@ pub fn selection_toolbar_overlay(state: AppState) -> Overlay {
                     };
 
                 return view()
-                    .w(move || px((window().width.0 - 40.0).clamp(340.0, 520.0)))
+                    .test_id("sel-toolbar-card")
+                    .w(move || px((window().width.0 - 24.0).clamp(288.0, 520.0)))
                     .rounded(px(20.0))
                     .bg(move || state.palette().popover)
                     .border_1()
@@ -2295,9 +2593,10 @@ pub fn selection_toolbar_overlay(state: AppState) -> Overlay {
                                 view()
                                     .flex_row()
                                     .items_center()
+                                    .justify_center()
                                     .gap(px(5.0))
                                     .h(px(34.0))
-                                    .px(px(12.0))
+                                    .px(px(if compact { 9.5 } else { 12.0 }))
                                     .rounded(px(999.0))
                                     .bg(move || state.palette().field)
                                     .hover(|s| s.opacity(0.84))
@@ -2313,12 +2612,14 @@ pub fn selection_toolbar_overlay(state: AppState) -> Overlay {
                                     .child(icon(icons::GLOBE, 14.5, move || {
                                         AdaptiveColor::from(state.palette().text_muted)
                                     }))
-                                    .child(
-                                        text(move || state.t("web_search"))
-                                            .text_size(px(12.5))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(move || state.palette().text),
-                                    ),
+                                    .when(!compact, |v| {
+                                        v.child(
+                                            text(move || state.t("web_search"))
+                                                .text_size(px(12.5))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(move || state.palette().text),
+                                        )
+                                    }),
                             )
                             .child(
                                 view()
@@ -2424,283 +2725,362 @@ pub fn selection_toolbar_overlay(state: AppState) -> Overlay {
             let speak_val = selected_text.clone();
             let more_btn_ref = element_ref();
 
-            // Sleek editorial full-pill capsule:
-            // [ 问 AI | 💡 解释  [A] 释义  (···)  ✎_  🟡 (🟢) 🔵 🩷  💬 ]
-            let capsule_pill = view()
+            let ask_ai_btn = view()
+                .test_id("sel-ask-ai-btn")
                 .flex_row()
                 .items_center()
-                .h(px(46.0))
-                .px(px(10.0))
-                .gap(px(2.0))
+                .justify_center()
+                .gap(px(5.0))
+                .h(px(if compact { 36.0 } else { 34.0 }))
+                .px(px(if compact { 10.0 } else { 12.0 }))
                 .rounded(px(999.0))
-                .bg(move || state.palette().popover)
-                .border_1()
-                .border_color(move || state.palette().border)
-                .shadow(state.palette().popover_shadow())
-                // 1. Ask AI
+                .when(compact, |v| {
+                    v.bg(move || state.palette().accent_soft.opacity(0.75))
+                })
+                .hover(move |s| s.bg(hover_bg))
+                .active(|s| s.opacity(0.72))
+                .cursor(Cursor::Pointer)
+                .on_press(move || {
+                    state.selection.update(|s| {
+                        if let Some(s) = s {
+                            s.ai_mode = true;
+                            s.more_open = false;
+                        }
+                    });
+                })
+                .when(compact, |v| {
+                    v.child(icon(icons::SPARKLES, 15.0, move || {
+                        AdaptiveColor::from(state.palette().accent)
+                    }))
+                })
                 .child(
-                    view()
-                        .h(px(34.0))
-                        .px(px(12.0))
-                        .rounded(px(999.0))
-                        .items_center()
-                        .justify_center()
-                        .hover(move |s| s.bg(hover_bg))
-                        .active(|s| s.opacity(0.72))
-                        .cursor(Cursor::Pointer)
-                        .on_press(move || {
-                            state.selection.update(|s| {
-                                if let Some(s) = s {
-                                    s.ai_mode = true;
-                                    s.more_open = false;
-                                }
-                            });
+                    text(move || state.t("ask_ai"))
+                        .text_size(px(if compact { 13.0 } else { 14.0 }))
+                        .font_weight(if compact {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::MEDIUM
                         })
-                        .child(
-                            text(move || state.t("ask_ai"))
-                                .text_size(px(14.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(move || state.palette().text)
-                                .number_of_lines(1),
-                        ),
-                )
-                // Thin vertical hairline divider
-                .child(
-                    view()
-                        .w(px(1.0))
-                        .h(px(18.0))
-                        .mx(px(3.0))
-                        .bg(move || state.palette().border),
-                )
-                // 2. Explain (lightbulb + label)
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(6.0))
-                        .h(px(34.0))
-                        .px(px(11.0))
-                        .rounded(px(999.0))
-                        .hover(move |s| s.bg(hover_bg))
-                        .active(|s| s.opacity(0.72))
-                        .cursor(Cursor::Pointer)
-                        .on_press(move || {
-                            explain_ai(
-                                "请结合上下文清晰解释这段文字的含义以及关键表达。".into(),
-                            );
-                        })
-                        .child(icon(icons::LIGHTBULB, 17.5, move || {
-                            AdaptiveColor::from(state.palette().text_muted)
-                        }))
-                        .child(
-                            text(move || state.t("explain"))
-                                .text_size(px(14.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(move || state.palette().text)
-                                .number_of_lines(1),
-                        ),
-                )
-                // 3. Define (dictionary Book-A + label)
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(6.0))
-                        .h(px(34.0))
-                        .px(px(11.0))
-                        .rounded(px(999.0))
-                        .hover(move |s| s.bg(hover_bg))
-                        .active(|s| s.opacity(0.72))
-                        .cursor(Cursor::Pointer)
-                        .on_press(move || {
-                            if let Some(word) = extract_single_english_word(&def_text) {
-                                let lemma = readwise_core::vocab::lemma::lemmatize(
-                                    &readwise_core::vocab::lemma::normalize_token(&word),
-                                );
-                                if readwise_core::vocab::dictionary::lookup(&word, &lemma)
-                                    .is_some()
-                                {
-                                    let gloss = state
-                                        .reader_book
-                                        .get_untracked()
-                                        .and_then(|b| {
-                                            b.inner.read().unwrap().glosses.get(&lemma).cloned()
-                                        })
-                                        .unwrap_or_default();
-                                    state.selection.set(None);
-                                    state.open_word_card(word, lemma, gloss, def_ctx.clone());
-                                    return;
-                                }
-                            }
-                            define_ai(
-                                if state.is_english() {
-                                    "Define the selected words, their parts of speech, and their meaning in this context."
-                                } else {
-                                    "请给出这个词或表达在当前语境下的词性、释义和用法说明。"
-                                }
-                                .into(),
-                            );
-                        })
-                        .child(icon(icons::BOOK_A, 17.0, move || {
-                            AdaptiveColor::from(state.palette().text_muted)
-                        }))
-                        .child(
-                            text(move || state.t("define"))
-                                .text_size(px(14.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(move || state.palette().text)
-                                .number_of_lines(1),
-                        ),
-                )
-                // 4. More circular pill button (anchored trigger for the independent More overlay)
-                .child(
-                    view()
-                        .test_id("sel-more-btn")
-                        .element_ref(&more_btn_ref)
-                        .w(px(34.0))
-                        .h(px(34.0))
-                        .mx(px(2.0))
-                        .rounded(px(999.0))
-                        .items_center()
-                        .justify_center()
-                        .bg(move || {
-                            let p = state.palette();
-                            if more_open_sig.get() {
-                                p.accent_soft
+                        .text_color(move || {
+                            if compact {
+                                state.palette().accent
                             } else {
-                                p.field
+                                state.palette().text
                             }
                         })
-                        .hover(|s| s.opacity(0.84))
-                        .active(|s| s.opacity(0.7))
-                        .cursor(Cursor::Pointer)
-                        .on_press(move || {
-                            state.selection.update(|s| {
-                                if let Some(s) = s {
-                                    s.more_open = !s.more_open;
-                                }
-                            });
-                        })
-                        .child(icon(icons::MORE, 18.0, move || {
-                            let p = state.palette();
-                            AdaptiveColor::from(if more_open_sig.get() {
-                                p.accent
-                            } else {
-                                p.text_muted
-                            })
-                        })),
-                )
-                // 5. Quick Highlighter Marker button (toggles highlight on/off matching readwise-makepad)
-                .child(
-                    view()
-                        .test_id("sel-highlight-toggle-btn")
-                        .w(px(34.0))
-                        .h(px(34.0))
-                        .rounded(px(999.0))
-                        .items_center()
-                        .justify_center()
-                        .hover(move |s| s.bg(hover_bg))
-                        .active(|s| s.opacity(0.72))
-                        .cursor(Cursor::Pointer)
-                        .on_press(move || {
-                            if state.has_overlapping_highlights() {
-                                state.remove_overlapping_highlights();
-                            } else {
-                                state.apply_selection_highlight(None);
-                            }
-                        })
-                        .child(icon(icons::MARKER_PEN, 18.0, move || {
-                            AdaptiveColor::from(state.palette().text_muted)
-                        })),
-                )
-                // 6. Four highlight color dots (active swatch displays concentric halo ring)
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(4.0))
-                        .px(px(3.0))
-                        .children(
-                            [
-                                (4usize, "yellow", "sel-hl-yellow"),
-                                (5usize, "green", "sel-hl-green"),
-                                (6usize, "blue", "sel-hl-blue"),
-                                (7usize, "pink", "sel-hl-pink"),
-                            ]
-                            .into_iter()
-                            .map(move |(slot, col, tid)| {
-                                let dot_col = AppPalette::highlight_dot(col);
-                                let is_active = move || {
-                                    highlight_color_name_for_slot(
-                                        state.settings.get().highlight_color_slot,
-                                    ) == col
-                                };
-                                view()
-                                    .test_id(tid)
-                                    .w(px(28.0))
-                                    .h(px(28.0))
-                                    .rounded(px(999.0))
-                                    .items_center()
-                                    .justify_center()
-                                    .bg(move || {
-                                        if is_active() {
-                                            dot_col.opacity(0.22)
-                                        } else {
-                                            transparent_black()
-                                        }
-                                    })
-                                    .border(px(1.5))
-                                    .border_color(move || {
-                                        if is_active() {
-                                            dot_col
-                                        } else {
-                                            transparent_black()
-                                        }
-                                    })
-                                    .hover(|s| s.opacity(0.84))
-                                    .active(|s| s.opacity(0.7))
-                                    .cursor(Cursor::Pointer)
-                                    .on_press(move || {
-                                        state.update_settings(|s| {
-                                            s.highlight_color_slot = slot;
-                                        });
-                                        state.apply_selection_highlight(Some(col));
-                                    })
-                                    .child(
-                                        view()
-                                            .w(move || px(if is_active() { 18.0 } else { 20.0 }))
-                                            .h(move || px(if is_active() { 18.0 } else { 20.0 }))
-                                            .rounded(px(999.0))
-                                            .bg(dot_col),
-                                    )
-                            }),
-                        ),
-                )
-                // 7. Note speech-bubble icon button -> opens sleek inline anchored Note Card
-                .child(
-                    view()
-                        .test_id("sel-note-btn")
-                        .w(px(34.0))
-                        .h(px(34.0))
-                        .ml(px(2.0))
-                        .rounded(px(999.0))
-                        .items_center()
-                        .justify_center()
-                        .hover(move |s| s.bg(hover_bg))
-                        .active(|s| s.opacity(0.72))
-                        .cursor(Cursor::Pointer)
-                        .on_press(move || {
-                            let anchor = state.selection.get_untracked().and_then(|s| s.page_bounds);
-                            state.open_inline_note_composer(
-                                note_quote.clone(),
-                                note_range,
-                                anchor,
-                            );
-                        })
-                        .child(icon(icons::NOTE_BUBBLE, 18.5, move || {
-                            AdaptiveColor::from(state.palette().text_muted)
-                        })),
+                        .number_of_lines(1),
                 );
+
+            let explain_btn = view()
+                .test_id("sel-explain-btn")
+                .flex_row()
+                .items_center()
+                .justify_center()
+                .gap(px(5.5))
+                .h(px(if compact { 36.0 } else { 34.0 }))
+                .px(px(if compact { 9.0 } else { 11.0 }))
+                .rounded(px(999.0))
+                .hover(move |s| s.bg(hover_bg))
+                .active(|s| s.opacity(0.72))
+                .cursor(Cursor::Pointer)
+                .on_press(move || {
+                    explain_ai(
+                        "请结合上下文清晰解释这段文字的含义以及关键表达。".into(),
+                    );
+                })
+                .child(icon(icons::LIGHTBULB, if compact { 16.0 } else { 17.5 }, move || {
+                    AdaptiveColor::from(state.palette().text_muted)
+                }))
+                .child(
+                    text(move || state.t("explain"))
+                        .text_size(px(if compact { 13.0 } else { 14.0 }))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(move || state.palette().text)
+                        .number_of_lines(1),
+                );
+
+            let define_btn = view()
+                .test_id("sel-define-btn")
+                .flex_row()
+                .items_center()
+                .justify_center()
+                .gap(px(5.5))
+                .h(px(if compact { 36.0 } else { 34.0 }))
+                .px(px(if compact { 9.0 } else { 11.0 }))
+                .rounded(px(999.0))
+                .hover(move |s| s.bg(hover_bg))
+                .active(|s| s.opacity(0.72))
+                .cursor(Cursor::Pointer)
+                .on_press(move || {
+                    if let Some(word) = extract_single_english_word(&def_text) {
+                        let lemma = readwise_core::vocab::lemma::lemmatize(
+                            &readwise_core::vocab::lemma::normalize_token(&word),
+                        );
+                        if readwise_core::vocab::dictionary::lookup(&word, &lemma)
+                            .is_some()
+                        {
+                            let gloss = state
+                                .reader_book
+                                .get_untracked()
+                                .and_then(|b| {
+                                    b.inner.read().unwrap().glosses.get(&lemma).cloned()
+                                })
+                                .unwrap_or_default();
+                            state.selection.set(None);
+                            state.open_word_card(word, lemma, gloss, def_ctx.clone());
+                            return;
+                        }
+                    }
+                    define_ai(
+                        if state.is_english() {
+                            "Define the selected words, their parts of speech, and their meaning in this context."
+                        } else {
+                            "请给出这个词或表达在当前语境下的词性、释义和用法说明。"
+                        }
+                        .into(),
+                    );
+                })
+                .child(icon(icons::BOOK_A, if compact { 15.5 } else { 17.0 }, move || {
+                    AdaptiveColor::from(state.palette().text_muted)
+                }))
+                .child(
+                    text(move || state.t("define"))
+                        .text_size(px(if compact { 13.0 } else { 14.0 }))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(move || state.palette().text)
+                        .number_of_lines(1),
+                );
+
+            let more_btn = view()
+                .test_id("sel-more-btn")
+                .element_ref(&more_btn_ref)
+                .w(px(34.0))
+                .h(px(34.0))
+                .mx(px(if compact { 0.0 } else { 2.0 }))
+                .rounded(px(999.0))
+                .items_center()
+                .justify_center()
+                .bg(move || {
+                    let p = state.palette();
+                    if more_open_sig.get() {
+                        p.accent_soft
+                    } else {
+                        p.field
+                    }
+                })
+                .hover(|s| s.opacity(0.84))
+                .active(|s| s.opacity(0.7))
+                .cursor(Cursor::Pointer)
+                .on_press(move || {
+                    state.selection.update(|s| {
+                        if let Some(s) = s {
+                            s.more_open = !s.more_open;
+                        }
+                    });
+                })
+                .child(icon(icons::MORE, 18.0, move || {
+                    let p = state.palette();
+                    AdaptiveColor::from(if more_open_sig.get() {
+                        p.accent
+                    } else {
+                        p.text_muted
+                    })
+                }));
+
+            let highlight_toggle_btn = view()
+                .test_id("sel-highlight-toggle-btn")
+                .w(px(34.0))
+                .h(px(34.0))
+                .rounded(px(999.0))
+                .items_center()
+                .justify_center()
+                .hover(move |s| s.bg(hover_bg))
+                .active(|s| s.opacity(0.72))
+                .cursor(Cursor::Pointer)
+                .on_press(move || {
+                    if state.has_overlapping_highlights() {
+                        state.remove_overlapping_highlights();
+                    } else {
+                        state.apply_selection_highlight(None);
+                    }
+                })
+                .child(icon(icons::MARKER_PEN, 18.0, move || {
+                    AdaptiveColor::from(state.palette().text_muted)
+                }));
+
+            let color_swatches_row = view()
+                .flex_row()
+                .items_center()
+                .gap(px(if compact { 6.0 } else { 4.0 }))
+                .px(px(3.0))
+                .children(
+                    [
+                        (4usize, "yellow", "sel-hl-yellow"),
+                        (5usize, "green", "sel-hl-green"),
+                        (6usize, "blue", "sel-hl-blue"),
+                        (7usize, "pink", "sel-hl-pink"),
+                    ]
+                    .into_iter()
+                    .map(move |(slot, col, tid)| {
+                        let dot_col = AppPalette::highlight_dot(col);
+                        let is_active = move || {
+                            highlight_color_name_for_slot(
+                                state.settings.get().highlight_color_slot,
+                            ) == col
+                        };
+                        view()
+                            .test_id(tid)
+                            .w(px(if compact { 30.0 } else { 28.0 }))
+                            .h(px(if compact { 30.0 } else { 28.0 }))
+                            .rounded(px(999.0))
+                            .items_center()
+                            .justify_center()
+                            .bg(move || {
+                                if is_active() {
+                                    dot_col.opacity(0.22)
+                                } else {
+                                    transparent_black()
+                                }
+                            })
+                            .border(px(1.5))
+                            .border_color(move || {
+                                if is_active() {
+                                    dot_col
+                                } else {
+                                    transparent_black()
+                                }
+                            })
+                            .hover(|s| s.opacity(0.84))
+                            .active(|s| s.opacity(0.7))
+                            .cursor(Cursor::Pointer)
+                            .on_press(move || {
+                                state.update_settings(|s| {
+                                    s.highlight_color_slot = slot;
+                                });
+                                state.apply_selection_highlight(Some(col));
+                            })
+                            .child(
+                                view()
+                                    .w(move || px(if is_active() { 18.0 } else { 20.0 }))
+                                    .h(move || px(if is_active() { 18.0 } else { 20.0 }))
+                                    .rounded(px(999.0))
+                                    .bg(dot_col),
+                            )
+                    }),
+                );
+
+            let note_btn = view()
+                .test_id("sel-note-btn")
+                .flex_row()
+                .items_center()
+                .justify_center()
+                .gap(px(5.0))
+                .h(px(34.0))
+                .when(!compact, |v| v.w(px(34.0)).ml(px(2.0)))
+                .when(compact, |v| v.px(px(10.0)).bg(move || state.palette().field.opacity(0.75)))
+                .rounded(px(999.0))
+                .hover(move |s| s.bg(hover_bg))
+                .active(|s| s.opacity(0.72))
+                .cursor(Cursor::Pointer)
+                .on_press(move || {
+                    let anchor = state.selection.get_untracked().and_then(|s| s.page_bounds);
+                    state.open_inline_note_composer(note_quote.clone(), note_range, anchor);
+                })
+                .child(icon(icons::NOTE_BUBBLE, if compact { 16.0 } else { 18.5 }, move || {
+                    AdaptiveColor::from(state.palette().text_muted)
+                }))
+                .when(compact, |v| {
+                    v.child(
+                        text(move || state.t("note"))
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(move || state.palette().text)
+                            .number_of_lines(1),
+                    )
+                });
+
+            // Mobile / narrow screens: sleek 2-row Warm Editorial M3 card strictly clamped
+            // within the phone viewport so every single action stays 100% visible & thumb-friendly.
+            // Desktop: crisp single-row full-pill capsule.
+            let capsule_pill = if compact {
+                view()
+                    .test_id("sel-toolbar-card")
+                    .w(move || px((window().width.0 - 24.0).clamp(296.0, 356.0)))
+                    .px(px(8.0))
+                    .py(px(7.0))
+                    .gap(px(6.0))
+                    .rounded(px(18.0))
+                    .bg(move || state.palette().popover)
+                    .border_1()
+                    .border_color(move || state.palette().border)
+                    .shadow(state.palette().popover_shadow())
+                    // Row 1: Understand & Lookup (问 AI · 解释 · 释义 · ···)
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .w_full()
+                            .gap(px(4.0))
+                            .child(ask_ai_btn)
+                            .child(explain_btn)
+                            .child(define_btn)
+                            .child(more_btn),
+                    )
+                    .child(
+                        view()
+                            .h(px(1.0))
+                            .w_full()
+                            .bg(move || state.palette().border_subtle),
+                    )
+                    // Row 2: Annotate (Highlight pen + 4 ink swatches + Note button)
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .w_full()
+                            .px(px(2.0))
+                            .child(
+                                view()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(4.0))
+                                    .child(highlight_toggle_btn)
+                                    .child(color_swatches_row),
+                            )
+                            .child(note_btn),
+                    )
+            } else {
+                // Sleek desktop editorial full-pill capsule:
+                // [ 问 AI | 💡 解释  [A] 释义  (···)  ✎_  🟡 (🟢) 🔵 🩷  💬 ]
+                view()
+                    .test_id("sel-toolbar-card")
+                    .flex_row()
+                    .items_center()
+                    .h(px(46.0))
+                    .px(px(10.0))
+                    .gap(px(2.0))
+                    .rounded(px(999.0))
+                    .bg(move || state.palette().popover)
+                    .border_1()
+                    .border_color(move || state.palette().border)
+                    .shadow(state.palette().popover_shadow())
+                    .child(ask_ai_btn)
+                    .child(
+                        view()
+                            .w(px(1.0))
+                            .h(px(18.0))
+                            .mx(px(3.0))
+                            .bg(move || state.palette().border),
+                    )
+                    .child(explain_btn)
+                    .child(define_btn)
+                    .child(more_btn)
+                    .child(highlight_toggle_btn)
+                    .child(color_swatches_row)
+                    .child(note_btn)
+            };
 
             view()
                 .items_center()
@@ -2785,7 +3165,7 @@ pub fn selection_toolbar_overlay(state: AppState) -> Overlay {
                         })
                         .child(
                             view()
-                                .w(px(236.0))
+                                .w(move || px((window().width.0 - 28.0).clamp(210.0, 236.0)))
                                 .rounded(px(16.0))
                                 .bg(move || state.palette().popover)
                                 .border_1()
@@ -2931,19 +3311,37 @@ pub fn selection_toolbar_overlay(state: AppState) -> Overlay {
                 clamp_selection_anchor(raw, window())
             })
             .placement(move || {
+                let vp = window();
                 let raw = state
                     .selection
                     .get()
                     .and_then(|s| s.page_bounds)
                     .unwrap_or(fallback);
-                let anchor = clamp_selection_anchor(raw, window());
-                // Only `ai_mode` changes the toolbar capsule's own height; `more_open` mounts
-                // in its own anchored overlay so the capsule itself NEVER drifts or flips!
-                preferred_selection_placement(anchor, ai_mode_sig.get())
+                let anchor = clamp_selection_anchor(raw, vp);
+                // Only `ai_mode` changes the toolbar's own height; `more_open` mounts
+                // in its own anchored overlay so the toolbar itself NEVER drifts or flips!
+                if is_m3_mobile() {
+                    preferred_selection_placement_mobile(anchor, vp, ai_mode_sig.get()).0
+                } else {
+                    preferred_selection_placement(anchor, ai_mode_sig.get())
+                }
             })
             .align(Align::Center)
-            .offset(px(10.0))
-            .margin(px(14.0))
+            .offset(move || {
+                if is_m3_mobile() {
+                    let vp = window();
+                    let raw = state
+                        .selection
+                        .get()
+                        .and_then(|s| s.page_bounds)
+                        .unwrap_or(fallback);
+                    let anchor = clamp_selection_anchor(raw, vp);
+                    px(preferred_selection_placement_mobile(anchor, vp, ai_mode_sig.get()).1)
+                } else {
+                    px(10.0)
+                }
+            })
+            .margin(move || px(if is_m3_mobile() { 12.0 } else { 14.0 }))
             .on_press_outside(move |_: &Point<Points>| state.selection.set(None))
             .on_cancel(move || state.selection.set(None))
             .child(card)
@@ -3216,6 +3614,43 @@ mod tests {
         );
         assert_eq!(preferred_selection_placement(upper_sel, false), Placement::Top);
         assert_eq!(preferred_selection_placement(upper_sel, true), Placement::Bottom);
+    }
+
+    #[test]
+    fn mobile_selection_placement_prefers_below_handles_and_flips_above_near_bottom() {
+        let phone = size(px(390.0), px(844.0));
+        // Upper-third word selection (like "autonomous" in real Android screenshot):
+        // places below the teardrop drag handles (offset 30dp) to avoid Android's native
+        // Copy / Select All / Share bar floating directly above the word.
+        let upper = clamp_selection_anchor(
+            Bounds {
+                origin: point(px(140.0), px(160.0)),
+                size: size(px(95.0), px(28.0)),
+            },
+            phone,
+        );
+        assert_eq!(
+            preferred_selection_placement_mobile(upper, phone, false),
+            (Placement::Bottom, 30.0)
+        );
+        assert_eq!(
+            preferred_selection_placement_mobile(upper, phone, true),
+            (Placement::Bottom, 30.0)
+        );
+
+        // Selection near the very bottom of the phone viewport lacks room below, so flip
+        // cleanly ABOVE Android's system bar with 62dp vertical clearance.
+        let near_bottom = clamp_selection_anchor(
+            Bounds {
+                origin: point(px(120.0), px(720.0)),
+                size: size(px(110.0), px(28.0)),
+            },
+            phone,
+        );
+        assert_eq!(
+            preferred_selection_placement_mobile(near_bottom, phone, false),
+            (Placement::Top, 62.0)
+        );
     }
 
     #[test]

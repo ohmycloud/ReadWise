@@ -338,11 +338,12 @@ pub fn render_block_with_probes(
                 gloss_enabled,
                 typography_polish,
                 col_width_px,
+                max_block_h,
             )
             .into_element()
         }
 
-        BlockKind::Image { src, alt } => {
+        BlockKind::Image { src, .. } => {
             let uri = normalize_image_uri(&src);
             let natural = probe_image_dimensions(&src);
             let (nat_w, nat_h) = natural
@@ -359,7 +360,6 @@ pub fn render_block_with_probes(
                 .w_full()
                 .my(px(10.0))
                 .items_center()
-                .gap(px(6.0))
                 .cursor(Cursor::Pointer)
                 .on_press(move || {
                     state
@@ -368,6 +368,7 @@ pub fn render_block_with_probes(
                 })
                 .child(
                     view()
+                        .test_id("reader-image-card")
                         .max_w(relative(1.0))
                         .p(px(4.0))
                         .rounded(px(10.0))
@@ -387,14 +388,6 @@ pub fn render_block_with_probes(
                                 .object_fit(ResizeMode::Contain),
                         ),
                 )
-                .when(!alt.trim().is_empty(), |v| {
-                    v.child(
-                        text(alt)
-                            .text_size(px(12.0))
-                            .text_color(move || state.palette().text_subtle)
-                            .text_center(),
-                    )
-                })
                 .into_element()
         }
 
@@ -408,12 +401,15 @@ pub fn render_block_with_probes(
             let b64 = base64::engine::general_purpose::STANDARD.encode(png_bytes.as_slice());
             let data_uri = format!("data:image/png;base64,{b64}");
             let click_bytes = png_bytes.clone();
-            let display_w = (width as f32).min(680.0).max(160.0);
-            let display_h = if width > 0 {
-                (display_w * (height as f32 / width as f32)).min(460.0)
-            } else {
-                240.0
-            };
+            let max_w = (col_width_px.unwrap_or(680.0) - 16.0).max(120.0);
+            let max_h = max_block_h
+                .map(|h| 460.0_f32.min(h * 0.72))
+                .unwrap_or(460.0);
+            let (display_w, display_h) = fit_image_size(
+                (width > 0 && height > 0).then_some((width, height)),
+                max_w,
+                max_h,
+            );
             view()
                 .my(px(10.0))
                 .items_center()
@@ -708,6 +704,49 @@ pub(crate) fn compute_table_column_widths(
     (natural, true)
 }
 
+/// Estimate the true rendered height of a `BlockKind::Table` card (including outer `my(8px)`,
+/// borders, header bar, optional horizontal scrollbar, and multi-line wrapped cells), kept
+/// 1:1 synchronized between pagination height measurement and `render_table_card`'s overflow cap.
+pub(crate) fn estimate_table_card_height(
+    rows: &[TableRowData],
+    col_width_px: f32,
+    body_size: f32,
+) -> f32 {
+    if rows.is_empty() {
+        return 60.0;
+    }
+    let cell_font_size = (body_size * 0.88).clamp(12.0, 16.0);
+    let (col_widths, needs_h_scroll) =
+        compute_table_column_widths(rows, col_width_px, cell_font_size);
+    let line_h = cell_font_size * 1.42 * 1.08;
+    let mut rows_h = 0.0_f32;
+    for (ri, row) in rows.iter().enumerate() {
+        let mut max_lines = 1usize;
+        for (ci, cell) in row.cells.iter().enumerate() {
+            let cell_w = col_widths.get(ci).copied().unwrap_or(110.0);
+            let inner_w = (cell_w - 25.0).max(28.0);
+            let txt = inlines_plain_text(&cell.inlines);
+            let mut lines = 0usize;
+            for seg in txt.split('\n') {
+                let raw_w = (estimate_table_cell_width(seg, cell_font_size) - 26.0).max(0.0);
+                let seg_lines = if raw_w <= inner_w {
+                    1
+                } else {
+                    (raw_w / inner_w).ceil().max(1.0) as usize
+                };
+                lines += seg_lines;
+            }
+            if lines > max_lines {
+                max_lines = lines;
+            }
+        }
+        let border_h = if ri > 0 { 1.0 } else { 0.0 };
+        rows_h += max_lines as f32 * line_h + 17.0 + border_h;
+    }
+    let chrome_h = 54.0 + if needs_h_scroll { 12.0 } else { 0.0 };
+    chrome_h + rows_h
+}
+
 /// Editorial Table card with uniform aligned columns, one-click GFM Markdown copy, and
 /// automatic numeric bar-chart toggle.
 #[allow(clippy::too_many_arguments)]
@@ -721,6 +760,7 @@ pub fn render_table_card(
     gloss_enabled: bool,
     typography_polish: bool,
     col_width_px: Option<f32>,
+    max_block_h: Option<f32>,
 ) -> View {
     let row_count = rows.len();
     let col_count = rows.iter().map(|r| r.cells.len()).max().unwrap_or(0);
@@ -728,6 +768,14 @@ pub fn render_table_card(
     let avail_table_w = col_width_px.unwrap_or(620.0);
     let (col_widths, needs_h_scroll) =
         compute_table_column_widths(&rows, avail_table_w, cell_font_size);
+    let est_table_h = estimate_table_card_height(&rows, avail_table_w, body_size);
+    let v_scroll_cap = max_block_h.and_then(|mh| {
+        if est_table_h > mh - 4.0 {
+            Some((mh - 56.0).max(160.0))
+        } else {
+            None
+        }
+    });
     let col_widths_arc: Arc<[f32]> = Arc::from(col_widths);
     let total_table_w: f32 = col_widths_arc.iter().sum();
 
@@ -928,10 +976,14 @@ pub fn render_table_card(
                         }))
                 }));
 
-            if needs_h_scroll {
-                scroll().horizontal().child(grid_rows).into_element()
-            } else {
-                grid_rows.into_element()
+            match (needs_h_scroll, v_scroll_cap) {
+                (true, Some(max_h)) => scroll()
+                    .max_h(px(max_h))
+                    .child(scroll().horizontal().child(grid_rows))
+                    .into_element(),
+                (false, Some(max_h)) => scroll().max_h(px(max_h)).child(grid_rows).into_element(),
+                (true, None) => scroll().horizontal().child(grid_rows).into_element(),
+                (false, None) => grid_rows.into_element(),
             }
         }))
 }

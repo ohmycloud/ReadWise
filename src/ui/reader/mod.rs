@@ -5,7 +5,9 @@ pub mod blocks;
 pub mod notes_margin;
 pub mod popovers;
 
+use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use nsh_core::prelude::*;
@@ -14,7 +16,7 @@ use readwise_core::books::epub_meta::is_blank_pdf_page;
 use readwise_core::settings::{ReaderColumns, ReaderTextWidth, ReaderTurnMode};
 
 use crate::icons::{self, icon};
-use crate::palette::is_m3_mobile;
+use crate::palette::{DEFAULT_READER_FONT_SIZE, is_m3_mobile};
 use crate::services::html_blocks::{BlockKind, InlineNode, ReaderBlock};
 use crate::services::reading_aids::{
     detect_media_reference, extract_table_chart, fit_image_height, probe_image_dimensions,
@@ -459,26 +461,26 @@ fn estimate_non_para_height(
 ) -> f32 {
     match &block.kind {
         BlockKind::HorizontalRule => 25.0,
-        BlockKind::Image { src, alt } => {
-            let caption = if alt.trim().is_empty() { 0.0 } else { 32.0 };
+        BlockKind::Image { src, .. } => {
             let img_h = fit_image_height(
                 probe_image_dimensions(src),
-                col_width_px,
+                (col_width_px - 8.0).max(120.0),
                 460.0_f32.min(col_height_px * 0.72),
             );
-            (img_h + caption + 28.0).min(col_height_px * 0.82)
+            img_h + 28.0
         }
         BlockKind::MathFigure { width, height, .. } => {
-            let display_w = (*width as f32).min(col_width_px).max(160.0);
-            let display_h = if *width > 0 {
-                (display_w * (*height as f32 / *width as f32)).min(460.0)
-            } else {
-                240.0
-            };
-            (display_h + 36.0).min(col_height_px * 0.78)
+            let max_w = (col_width_px - 16.0).max(120.0);
+            let max_h = 460.0_f32.min(col_height_px * 0.72);
+            let display_h = fit_image_height(
+                (*width > 0 && *height > 0).then_some((*width, *height)),
+                max_w,
+                max_h,
+            );
+            display_h + 36.0
         }
         BlockKind::Table { rows } => {
-            (rows.len() as f32 * 36.0 + 68.0).min(col_height_px * 0.78)
+            blocks::estimate_table_card_height(rows, col_width_px, font_size).min(col_height_px)
         }
         BlockKind::CodeBlock { code, .. } => {
             let code_size = (font_size * 0.86).clamp(11.5, 15.5);
@@ -509,7 +511,7 @@ fn estimate_non_para_height(
                 false,
             );
             let mt = if *level <= 2 { 10.0 } else { 6.0 };
-            lines.last().map(|l| l.cum_h).unwrap_or(h_size * 1.35) + mt + 2.0
+            lines.last().map(|l| l.cum_h).unwrap_or(h_size * 1.35) * 1.04 + mt + 6.0
         }
         BlockKind::Blockquote { inlines } => {
             let lines = measure_inline_lines(
@@ -1194,10 +1196,48 @@ fn render_spread_page(
         let right_blocks = spread.right.clone();
         let notes_l = anchored_notes.clone();
         let notes_r = anchored_notes;
+        let mut block_anchors: Vec<RenderedBlockAnchor> = Vec::new();
+        let left_with_refs: Vec<(ReaderBlock, Option<ElementRef>)> = left_blocks
+            .into_iter()
+            .map(|b| {
+                if enable_selection {
+                    let r = element_ref();
+                    block_anchors.push(RenderedBlockAnchor {
+                        block_index: b.index,
+                        plain_text: b.plain_text.clone(),
+                        el_ref: r.clone(),
+                        inset_left: 0.0,
+                        inset_right: notes_margin::TWO_COL_SPINE_GUTTER,
+                    });
+                    (b, Some(r))
+                } else {
+                    (b, None)
+                }
+            })
+            .collect();
+        let right_with_refs: Vec<(ReaderBlock, Option<ElementRef>)> = right_blocks
+            .into_iter()
+            .map(|b| {
+                if enable_selection {
+                    let r = element_ref();
+                    block_anchors.push(RenderedBlockAnchor {
+                        block_index: b.index,
+                        plain_text: b.plain_text.clone(),
+                        el_ref: r.clone(),
+                        inset_left: notes_margin::TWO_COL_SPINE_GUTTER,
+                        inset_right: 0.0,
+                    });
+                    (b, Some(r))
+                } else {
+                    (b, None)
+                }
+            })
+            .collect();
+        let anchors_rc = Rc::new(block_anchors);
         // Zero outer gap around the 1px vertical center divider: each column directly touches
-        // the spine hairline and reserves `TWO_COL_SPINE_GUTTER` (56px) of clean prose padding,
+        // the spine hairline and reserves `TWO_COL_SPINE_GUTTER` (62px) of clean prose padding,
         // so left-column notes grow leftward from the spine and right-column notes grow rightward
-        // from the spine with 10px breathing space and zero text overlap!
+        // from the spine with breathing space for hover expansion & sightline cues!
         let mut row = view()
             .flex_1()
             .w_full()
@@ -1206,15 +1246,21 @@ fn render_spread_page(
             .mx(auto())
             .flex_row()
             .gap(px(0.0))
-            .px(px(16.0))
+            .px(px(8.0))
             .py(px(16.0))
             .overflow_hidden();
         if enable_selection {
+            let anchors_sel = anchors_rc.clone();
             row = row
                 .selectable(true)
                 .selection_color(move || state.palette().selection_bg)
                 .on_text_selection_change(move |ev: &TextSelectionEvent| {
-                    handle_text_selection_change(state, &sel_blocks[sel_start..sel_end], ev);
+                    handle_text_selection_change(
+                        state,
+                        &sel_blocks[sel_start..sel_end],
+                        &anchors_sel,
+                        ev,
+                    );
                 });
         }
         row.child(
@@ -1222,10 +1268,11 @@ fn render_spread_page(
                 .flex_1()
                 .min_w(px(0.0))
                 .h_full()
+                .pl(px(8.0))
                 .overflow_hidden()
                 .gap(px(10.0))
-                .children(left_blocks.into_iter().map(move |b| {
-                    notes_margin::render_block_row_with_edge_notes(
+                .children(left_with_refs.into_iter().map(move |(b, r)| {
+                    notes_margin::render_block_row_with_edge_notes_anchored(
                         state,
                         b,
                         &notes_l,
@@ -1235,24 +1282,27 @@ fn render_spread_page(
                         Some(col_height_px),
                         max_ribbon_w,
                         notes_margin::RibbonDock::SpineLeft,
+                        r.as_ref(),
                     )
                 })),
         )
         .child(
+            // Crisp editorial center spine hairline distinguishing left vs right margin notes
             view()
                 .w(px(1.0))
                 .my(px(10.0))
-                .bg(move || state.palette().border_subtle),
+                .bg(move || state.palette().border.opacity(0.88)),
         )
         .child(
             view()
                 .flex_1()
                 .min_w(px(0.0))
                 .h_full()
+                .pr(px(8.0))
                 .overflow_hidden()
                 .gap(px(10.0))
-                .children(right_blocks.into_iter().map(move |b| {
-                    notes_margin::render_block_row_with_edge_notes(
+                .children(right_with_refs.into_iter().map(move |(b, r)| {
+                    notes_margin::render_block_row_with_edge_notes_anchored(
                         state,
                         b,
                         &notes_r,
@@ -1262,6 +1312,7 @@ fn render_spread_page(
                         Some(col_height_px),
                         max_ribbon_w,
                         notes_margin::RibbonDock::SpineRight,
+                        r.as_ref(),
                     )
                 })),
         )
@@ -1270,6 +1321,26 @@ fn render_spread_page(
         // `right: 0` of the screen while the prose itself remains cleanly centered.
         let page_blocks = spread.left.clone();
         let pad_x = if is_m3_mobile() { 14.0 } else { 16.0 };
+        let mut block_anchors: Vec<RenderedBlockAnchor> = Vec::new();
+        let page_with_refs: Vec<(ReaderBlock, Option<ElementRef>)> = page_blocks
+            .into_iter()
+            .map(|b| {
+                if enable_selection {
+                    let r = element_ref();
+                    block_anchors.push(RenderedBlockAnchor {
+                        block_index: b.index,
+                        plain_text: b.plain_text.clone(),
+                        el_ref: r.clone(),
+                        inset_left: pad_x,
+                        inset_right: pad_x,
+                    });
+                    (b, Some(r))
+                } else {
+                    (b, None)
+                }
+            })
+            .collect();
+        let anchors_rc = Rc::new(block_anchors);
         let mut col = view()
             .flex_1()
             .w_full()
@@ -1278,15 +1349,21 @@ fn render_spread_page(
             .overflow_hidden()
             .gap(px(10.0));
         if enable_selection {
+            let anchors_sel = anchors_rc.clone();
             col = col
                 .selectable(true)
                 .selection_color(move || state.palette().selection_bg)
                 .on_text_selection_change(move |ev: &TextSelectionEvent| {
-                    handle_text_selection_change(state, &sel_blocks[sel_start..sel_end], ev);
+                    handle_text_selection_change(
+                        state,
+                        &sel_blocks[sel_start..sel_end],
+                        &anchors_sel,
+                        ev,
+                    );
                 });
         }
-        col.children(page_blocks.into_iter().map(move |b| {
-            notes_margin::render_block_row_with_edge_notes(
+        col.children(page_with_refs.into_iter().map(move |(b, r)| {
+            notes_margin::render_block_row_with_edge_notes_anchored(
                 state,
                 b,
                 &anchored_notes,
@@ -1296,6 +1373,7 @@ fn render_spread_page(
                 Some(col_height_px),
                 max_ribbon_w,
                 notes_margin::RibbonDock::ScreenRight,
+                r.as_ref(),
             )
         }))
     };
@@ -1314,6 +1392,19 @@ fn render_spread_page(
     }
 }
 
+/// Monotonic sequence guarding async `ElementRef::measure()` lookups when the native
+/// platform (such as Android `SelectableView`) omits `TextSelectionEvent::page_bounds`.
+static SELECTION_MEASURE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Clone)]
+struct RenderedBlockAnchor {
+    block_index: usize,
+    plain_text: String,
+    el_ref: ElementRef,
+    inset_left: f32,
+    inset_right: f32,
+}
+
 fn sanitize_selection_bounds(bounds: Option<Bounds<Points>>) -> Option<Bounds<Points>> {
     bounds.filter(|b| {
         b.origin.x.0.is_finite()
@@ -1324,12 +1415,259 @@ fn sanitize_selection_bounds(bounds: Option<Bounds<Points>>) -> Option<Bounds<Po
     })
 }
 
+fn approx_char_units(ch: char) -> f32 {
+    if ch.is_ascii_whitespace() {
+        0.28
+    } else if matches!(ch, 'i' | 'l' | 'I' | 'j' | 't' | 'f' | 'r' | '.' | ',' | ':' | ';' | '!' | '\'' | '|' | '(' | ')') {
+        0.32
+    } else if matches!(ch, 'm' | 'w' | 'M' | 'W') {
+        0.82
+    } else if ch.is_ascii() {
+        0.54
+    } else {
+        1.0
+    }
+}
+
+fn approx_text_units(s: &str) -> f32 {
+    s.chars().map(approx_char_units).sum()
+}
+
+/// Word-wrap `text` into byte-range lines matching the measured rendered line count as closely
+/// as possible so a short trailing line (e.g. `"into."`) never distorts earlier lines' Y offset.
+fn wrap_plain_text_into_lines(
+    text: &str,
+    box_width_px: f32,
+    font_size: f32,
+    target_lines: usize,
+) -> Vec<(usize, usize)> {
+    let greedy_wrap = |capacity_units: f32| -> Vec<(usize, usize)> {
+        let cap = capacity_units.max(4.0);
+        let mut lines: Vec<(usize, usize)> = Vec::new();
+        let mut line_start = 0usize;
+        let mut line_units = 0.0_f32;
+        let mut last_break: Option<(usize, usize)> = None; // (line_end_before_ws, next_start_after_ws)
+        let mut idx = 0usize;
+        let bytes = text.as_bytes();
+
+        while idx < bytes.len() {
+            let ch = text[idx..].chars().next().unwrap();
+            let next = idx + ch.len_utf8();
+            if ch == '\n' {
+                lines.push((line_start, idx));
+                line_start = next;
+                line_units = 0.0;
+                last_break = None;
+                idx = next;
+                continue;
+            }
+            let u = approx_char_units(ch);
+            if line_units + u > cap && idx > line_start {
+                if let Some((brk_end, next_start)) = last_break {
+                    lines.push((line_start, brk_end));
+                    line_start = next_start.min(text.len());
+                    line_units = approx_text_units(&text[line_start..next]);
+                    last_break = None;
+                } else {
+                    lines.push((line_start, idx));
+                    line_start = idx;
+                    line_units = u;
+                }
+            } else {
+                line_units += u;
+            }
+            if ch.is_ascii_whitespace() {
+                let mut after_ws = next;
+                while after_ws < bytes.len() {
+                    let c2 = text[after_ws..].chars().next().unwrap();
+                    if c2 == ' ' || c2 == '\t' {
+                        after_ws += c2.len_utf8();
+                    } else {
+                        break;
+                    }
+                }
+                if idx > line_start {
+                    last_break = Some((idx, after_ws));
+                }
+            }
+            idx = next;
+        }
+        if line_start < text.len() || lines.is_empty() {
+            lines.push((line_start.min(text.len()), text.len()));
+        }
+        lines
+    };
+
+    let base_cap = (box_width_px / font_size.max(10.0)).max(6.0);
+    let mut best = greedy_wrap(base_cap);
+    if target_lines <= 1 || best.len() == target_lines {
+        return best;
+    }
+    let mut best_diff = best.len().abs_diff(target_lines);
+    let mut lo = base_cap * 0.65;
+    let mut hi = base_cap * 1.45;
+    for _ in 0..6 {
+        let mid = (lo + hi) * 0.5;
+        let cand = greedy_wrap(mid);
+        let diff = cand.len().abs_diff(target_lines);
+        if diff < best_diff {
+            best_diff = diff;
+            best = cand.clone();
+            if diff == 0 {
+                break;
+            }
+        }
+        if cand.len() > target_lines {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    best
+}
+
+/// Estimate the on-screen `Bounds<Points>` of `needle` inside a rendered block whose
+/// root-surface content box is `block_bounds`. Used on Android (where `SelectableView`
+/// omits `TextSelectionEvent::page_bounds`) so the floating toolbar anchors right next to
+/// the selected word instead of falling back to the bottom of the screen.
+pub(crate) fn estimate_selection_bounds_in_block(
+    block_bounds: Bounds<Points>,
+    block_plain_text: &str,
+    needle: &str,
+    font_size: f32,
+    line_spacing: f32,
+) -> Bounds<Points> {
+    let bx = block_bounds.origin.x.0;
+    let by = block_bounds.origin.y.0;
+    let bw = block_bounds.size.width.0.max(24.0);
+    let bh = block_bounds.size.height.0.max(16.0);
+
+    let est_line_h = (font_size * line_spacing).clamp(18.0, 64.0);
+    let est_lines = (bh / est_line_h).round().max(1.0) as usize;
+
+    let clean_needle = needle
+        .trim()
+        .strip_prefix("• ")
+        .or_else(|| needle.trim().strip_prefix("•"))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(needle.trim());
+
+    let span = if !clean_needle.is_empty() {
+        block_plain_text
+            .find(clean_needle)
+            .map(|s| (s, s + clean_needle.len()))
+            .or_else(|| find_whitespace_normalized(block_plain_text, clean_needle))
+            .or_else(|| {
+                let first_line = clean_needle
+                    .lines()
+                    .map(str::trim)
+                    .find(|l| !l.is_empty())?;
+                block_plain_text
+                    .find(first_line)
+                    .map(|s| (s, s + first_line.len()))
+            })
+    } else {
+        None
+    };
+
+    let Some((sel_start, sel_end)) = span else {
+        let h = bh.min(est_line_h);
+        return Bounds {
+            origin: point(px(bx), px(by)),
+            size: size(px(bw), px(h)),
+        };
+    };
+
+    if est_lines <= 1 || block_plain_text.is_empty() {
+        let total_w = approx_text_units(block_plain_text).max(1.0);
+        let pre_w = approx_text_units(&block_plain_text[..sel_start]);
+        let sel_w = approx_text_units(&block_plain_text[sel_start..sel_end]).max(0.8);
+        let x1 = bx + bw * (pre_w / total_w).clamp(0.0, 0.90);
+        let w = (bw * (sel_w / total_w)).clamp(20.0, (bx + bw - x1).max(20.0));
+        return Bounds {
+            origin: point(px(x1), px(by)),
+            size: size(px(w), px(bh)),
+        };
+    }
+
+    let wrapped = wrap_plain_text_into_lines(block_plain_text, bw, font_size, est_lines);
+    let line_count = wrapped.len().max(1);
+    let line_h = bh / line_count as f32;
+
+    let find_line_idx = |byte_pos: usize| -> usize {
+        wrapped
+            .iter()
+            .position(|&(ls, le)| byte_pos >= ls && byte_pos < le)
+            .or_else(|| wrapped.iter().rposition(|&(ls, _)| byte_pos >= ls))
+            .unwrap_or(0)
+    };
+
+    let start_line = find_line_idx(sel_start);
+    let end_line = find_line_idx(sel_end.saturating_sub(1).max(sel_start));
+
+    let y1 = by + start_line as f32 * line_h;
+    let y2 = by + (end_line + 1) as f32 * line_h;
+
+    let (x1, w) = if start_line == end_line {
+        let (ls, le) = wrapped[start_line];
+        let max_line_units = wrapped
+            .iter()
+            .map(|&(a, b)| approx_text_units(&block_plain_text[a..b]))
+            .fold(1.0_f32, f32::max);
+        let clamped_s = sel_start.clamp(ls, le);
+        let clamped_e = sel_end.clamp(clamped_s, le);
+        let pre_units = approx_text_units(&block_plain_text[ls..clamped_s]);
+        let sel_units = approx_text_units(&block_plain_text[clamped_s..clamped_e]).max(0.8);
+        let lx = bx + bw * (pre_units / max_line_units).clamp(0.0, 0.90);
+        let lw = (bw * (sel_units / max_line_units)).clamp(24.0, (bx + bw - lx).max(24.0));
+        (lx, lw)
+    } else {
+        (bx, bw)
+    };
+
+    Bounds {
+        origin: point(px(x1), px(y1)),
+        size: size(px(w), px((y2 - y1).max(line_h))),
+    }
+}
+
+fn pick_matching_anchor<'a>(
+    anchors: &'a [RenderedBlockAnchor],
+    block_index: usize,
+    needle: &str,
+) -> Option<&'a RenderedBlockAnchor> {
+    let clean = needle
+        .trim()
+        .strip_prefix("• ")
+        .or_else(|| needle.trim().strip_prefix("•"))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(needle.trim());
+
+    let contains_needle = |plain: &str| {
+        !clean.is_empty()
+            && (plain.contains(clean) || find_whitespace_normalized(plain, clean).is_some())
+    };
+
+    // 1. Exact block index AND this rendered chunk contains the selected text (handles split blocks).
+    anchors
+        .iter()
+        .find(|a| a.block_index == block_index && contains_needle(&a.plain_text))
+        // 2. Any rendered chunk matching the block index.
+        .or_else(|| anchors.iter().find(|a| a.block_index == block_index))
+        // 3. Any rendered chunk containing the selected text.
+        .or_else(|| anchors.iter().find(|a| contains_needle(&a.plain_text)))
+}
+
 fn handle_text_selection_change(
     state: AppState,
     blocks: &[ReaderBlock],
+    anchors: &[RenderedBlockAnchor],
     ev: &TextSelectionEvent,
 ) {
     if ev.dragging {
+        SELECTION_MEASURE_SEQ.fetch_add(1, Ordering::SeqCst);
         if state.selection.get_untracked().is_some() {
             state.selection.set(None);
         }
@@ -1351,21 +1689,70 @@ fn handle_text_selection_change(
         .get_untracked()
         .is_some_and(|prev| prev.text == trimmed);
     if same_text {
-        state.selection.update(|cur| {
-            if let Some(sel) = cur {
-                sel.page_bounds = page_bounds;
-            }
-        });
+        if let Some(pb) = page_bounds {
+            state.selection.update(|cur| {
+                if let Some(sel) = cur {
+                    sel.page_bounds = Some(pb);
+                }
+            });
+        }
         return;
     }
-    state
-        .selection
-        .set(resolve_selection_in_blocks_with_hint(
-            blocks,
-            trimmed,
-            page_bounds,
-            ev.start,
-        ));
+    let Some(mut resolved) =
+        resolve_selection_in_blocks_with_hint(blocks, trimmed, page_bounds, ev.start)
+    else {
+        return;
+    };
+
+    if resolved.page_bounds.is_some() {
+        SELECTION_MEASURE_SEQ.fetch_add(1, Ordering::SeqCst);
+        state.selection.set(Some(resolved));
+        return;
+    }
+
+    // Native Android (`SelectableView`) omits `page_bounds` from `SELECTION_CHANGE`.
+    // Measure the rendered prose block's exact root-surface box via `ElementRef::measure()`
+    // and estimate the selected line/word box so the floating toolbar anchors right beside
+    // the selected text instead of falling back to the bottom of the screen.
+    let Some(anchor) = pick_matching_anchor(anchors, resolved.block_index, &resolved.text) else {
+        SELECTION_MEASURE_SEQ.fetch_add(1, Ordering::SeqCst);
+        state.selection.set(Some(resolved));
+        return;
+    };
+
+    let req_seq = SELECTION_MEASURE_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
+    let el_ref = anchor.el_ref.clone();
+    let chunk_plain = anchor.plain_text.clone();
+    let inset_left = anchor.inset_left;
+    let inset_right = anchor.inset_right;
+    let settings = state.settings.get_untracked();
+    let font_size = settings.font_size.unwrap_or(DEFAULT_READER_FONT_SIZE);
+    let line_spacing = settings.spacing.plain_line_spacing();
+
+    spawn(async move {
+        let measured = el_ref.measure().await;
+        if SELECTION_MEASURE_SEQ.load(Ordering::SeqCst) != req_seq {
+            return;
+        }
+        let computed_bounds = measured.and_then(|m| {
+            let content_w = (m.frame.size.width.0 - inset_left - inset_right).max(24.0);
+            let b = Bounds {
+                origin: point(px(m.page.x.0 + inset_left), m.page.y),
+                size: size(px(content_w), m.frame.size.height),
+            };
+            sanitize_selection_bounds(Some(b)).map(|clean_b| {
+                estimate_selection_bounds_in_block(
+                    clean_b,
+                    &chunk_plain,
+                    &resolved.text,
+                    font_size,
+                    line_spacing,
+                )
+            })
+        });
+        resolved.page_bounds = computed_bounds;
+        state.selection.set(Some(resolved));
+    });
 }
 
 /// Find `needle` in `haystack` after collapsing ASCII whitespace runs (`\r`, `\n`, `\t`, `' '`)
@@ -2682,44 +3069,106 @@ fn reader_reading_surface(state: AppState) -> View {
                             ),
                     )
                     .child(when(show_desktop_gutters, move || {
-                        // Subtle floating prev-page button near bottom-left corner
+                        // Edge-reveal prev-page chevron vertically centered in the left margin:
+                        // invisible at rest (never overlaps bottom-left lines like headings),
+                        // fades in crisply when moving the pointer to the left window edge.
+                        let edge_hover = signal(false);
                         view()
+                            .test_id("reader-prev-edge-btn")
                             .absolute()
-                            .left(px(6.0))
-                            .bottom(px(14.0))
-                            .w(px(26.0))
-                            .h(px(38.0))
-                            .rounded(px(999.0))
+                            .left(px(0.0))
+                            .top(px(0.0))
+                            .bottom(px(0.0))
+                            .w(px(34.0))
                             .items_center()
                             .justify_center()
-                            .bg(move || state.palette().field.opacity(0.65))
-                            .opacity(0.28)
-                            .hover(|s| s.opacity(0.92))
-                            .cursor(Cursor::Pointer)
-                            .on_press(move || turn_page_prev(state))
-                            .child(icon(icons::CHEVRON_LEFT, 15.0, move || {
-                                AdaptiveColor::from(state.palette().text_muted)
-                            }))
+                            .pointer_events(PointerEvents::BoxNone)
+                            .child(
+                                view()
+                                    .w(px(28.0))
+                                    .h(px(52.0))
+                                    .rounded_r(px(12.0))
+                                    .items_center()
+                                    .justify_center()
+                                    .bg(move || state.palette().popover.opacity(0.92))
+                                    .border_y(px(1.0))
+                                    .border_r(px(1.0))
+                                    .border_color(move || state.palette().border_subtle)
+                                    .opacity(move || if edge_hover.get() { 0.92_f32 } else { 0.0_f32 })
+                                    .cursor(Cursor::Pointer)
+                                    .on_mouse_enter(move |_: &MouseEvent| edge_hover.set(true))
+                                    .on_mouse_leave(move |_: &MouseEvent| edge_hover.set(false))
+                                    .on_press(move || turn_page_prev(state))
+                                    .child(icon(icons::CHEVRON_LEFT, 15.0, move || {
+                                        AdaptiveColor::from(state.palette().text_muted)
+                                    })),
+                            )
                     }))
                     .child(when(show_desktop_gutters, move || {
-                        // Subtle floating next-page button near bottom-right corner (never
-                        // blocks the full-height right-edge colored note ribbons!)
+                        // Edge-reveal next-page chevron: vertically centered on the right edge in
+                        // 2-column mode (note ribbons live on the center spine), and tucked cleanly
+                        // into the bottom-right corner in 1-column mode so it never competes with
+                        // right-edge note ribbons. Invisible at rest, fades in on pointer hover.
+                        let edge_hover = signal(false);
+                        let is_two_col = computed(move || pagination.get().cols == 2);
                         view()
+                            .test_id("reader-next-edge-btn")
                             .absolute()
-                            .right(px(6.0))
-                            .bottom(px(14.0))
-                            .w(px(26.0))
-                            .h(px(38.0))
-                            .rounded(px(999.0))
+                            .right(px(0.0))
+                            .top(px(0.0))
+                            .bottom(px(0.0))
+                            .w(px(34.0))
                             .items_center()
                             .justify_center()
-                            .bg(move || state.palette().field.opacity(0.65))
-                            .opacity(0.28)
-                            .hover(|s| s.opacity(0.92))
-                            .cursor(Cursor::Pointer)
-                            .on_press(move || turn_page_next(state))
-                            .child(icon(icons::CHEVRON_RIGHT, 15.0, move || {
-                                AdaptiveColor::from(state.palette().text_muted)
+                            .pointer_events(PointerEvents::BoxNone)
+                            .child(dynamic(move || {
+                                if is_two_col.get() {
+                                    view()
+                                        .w(px(28.0))
+                                        .h(px(52.0))
+                                        .rounded_l(px(12.0))
+                                        .items_center()
+                                        .justify_center()
+                                        .bg(move || state.palette().popover.opacity(0.92))
+                                        .border_y(px(1.0))
+                                        .border_l(px(1.0))
+                                        .border_color(move || state.palette().border_subtle)
+                                        .opacity(move || if edge_hover.get() { 0.92_f32 } else { 0.0_f32 })
+                                        .cursor(Cursor::Pointer)
+                                        .on_mouse_enter(move |_: &MouseEvent| edge_hover.set(true))
+                                        .on_mouse_leave(move |_: &MouseEvent| {
+                                            edge_hover.set(false)
+                                        })
+                                        .on_press(move || turn_page_next(state))
+                                        .child(icon(icons::CHEVRON_RIGHT, 15.0, move || {
+                                            AdaptiveColor::from(state.palette().text_muted)
+                                        }))
+                                        .into_element()
+                                } else {
+                                    view()
+                                        .absolute()
+                                        .right(px(4.0))
+                                        .bottom(px(10.0))
+                                        .w(px(28.0))
+                                        .h(px(36.0))
+                                        .rounded(px(10.0))
+                                        .items_center()
+                                        .justify_center()
+                                        .bg(move || state.palette().popover.opacity(0.92))
+                                        .border_1()
+                                        .border_color(move || state.palette().border_subtle)
+                                        .opacity(move || if edge_hover.get() { 0.92_f32 } else { 0.0_f32 })
+                                        .cursor(Cursor::Pointer)
+                                        .on_mouse_enter(move |_: &MouseEvent| edge_hover.set(true))
+                                        .on_mouse_leave(move |_: &MouseEvent| {
+                                            edge_hover.set(false)
+                                        })
+                                        .on_press(move || turn_page_next(state))
+                                        .child(icon(icons::CHEVRON_RIGHT, 15.0, move || {
+                                            AdaptiveColor::from(state.palette().text_muted)
+                                        }))
+                                        .into_element()
+                                }
                             }))
                     }));
 
@@ -2745,6 +3194,23 @@ fn reader_reading_surface(state: AppState) -> View {
                         let scroll_col_w =
                             (snap.metrics.container_max_w - pad_x * 2.0).max(240.0);
                         let max_ribbon_w = notes_margin::max_ribbon_width(1, is_m3_mobile());
+                        let mut scroll_anchors: Vec<RenderedBlockAnchor> =
+                            Vec::with_capacity(owned_blocks.len());
+                        let blocks_with_refs: Vec<(ReaderBlock, ElementRef)> = owned_blocks
+                            .into_iter()
+                            .map(|b| {
+                                let r = element_ref();
+                                scroll_anchors.push(RenderedBlockAnchor {
+                                    block_index: b.index,
+                                    plain_text: b.plain_text.clone(),
+                                    el_ref: r.clone(),
+                                    inset_left: pad_x,
+                                    inset_right: pad_x,
+                                });
+                                (b, r)
+                            })
+                            .collect();
+                        let anchors_rc = Rc::new(scroll_anchors);
                         view()
                             .w_full()
                             .pt(px(24.0))
@@ -2753,10 +3219,10 @@ fn reader_reading_surface(state: AppState) -> View {
                             .selectable(true)
                             .selection_color(move || state.palette().selection_bg)
                             .on_text_selection_change(move |ev: &TextSelectionEvent| {
-                                handle_text_selection_change(state, &sel_blocks, ev);
+                                handle_text_selection_change(state, &sel_blocks, &anchors_rc, ev);
                             })
-                            .children(owned_blocks.into_iter().map(move |b| {
-                                notes_margin::render_block_row_with_edge_notes(
+                            .children(blocks_with_refs.into_iter().map(move |(b, r)| {
+                                notes_margin::render_block_row_with_edge_notes_anchored(
                                     state,
                                     b,
                                     &anchored_notes,
@@ -2766,6 +3232,7 @@ fn reader_reading_surface(state: AppState) -> View {
                                     None,
                                     max_ribbon_w,
                                     notes_margin::RibbonDock::ScreenRight,
+                                    Some(&r),
                                 )
                             }))
                             .child(
@@ -2828,6 +3295,19 @@ fn reader_focus_stage(state: AppState) -> View {
                 });
 
                 let owned_blocks = blocks.to_vec();
+                let focus_anchors: Rc<Vec<RenderedBlockAnchor>> = Rc::new(
+                    owned_blocks
+                        .iter()
+                        .enumerate()
+                        .map(|(i, b)| RenderedBlockAnchor {
+                            block_index: b.index,
+                            plain_text: b.plain_text.clone(),
+                            el_ref: block_refs[i].clone(),
+                            inset_left: 18.0,
+                            inset_right: 16.0,
+                        })
+                        .collect(),
+                );
                 view()
                     .w_full()
                     .max_w(px(max_col_w))
@@ -2839,7 +3319,7 @@ fn reader_focus_stage(state: AppState) -> View {
                     .selectable(true)
                     .selection_color(move || state.palette().selection_bg)
                     .on_text_selection_change(move |ev: &TextSelectionEvent| {
-                        handle_text_selection_change(state, &sel_blocks, ev);
+                        handle_text_selection_change(state, &sel_blocks, &focus_anchors, ev);
                     })
                     .children(owned_blocks.into_iter().enumerate().map(|(i, b)| {
                         let el_ref = block_refs[i].clone();
@@ -3563,5 +4043,131 @@ mod tests {
             })
             .collect();
         assert_eq!(rejoined_2col.join("\n"), full_yaml);
+    }
+
+    #[test]
+    fn estimate_selection_bounds_pinpoints_word_line_inside_tall_paragraph() {
+        let para = "The promise of agentic systems often sounds universal: faster recovery, \
+            smarter decisions, reduced toil, and autonomous execution. What is less often said \
+            is that these outcomes are not evenly distributed. The same agentic capability can \
+            produce radically different results depending on the maturity of the system it is \
+            introduced into.";
+        // Matches an 8-line phone paragraph starting at y = 100dp, height = 224dp (~28dp/line).
+        let block_box = Bounds {
+            origin: point(px(14.0), px(100.0)),
+            size: size(px(362.0), px(224.0)),
+        };
+        let b = estimate_selection_bounds_in_block(block_box, para, "autonomous", 18.0, 1.55);
+        // "autonomous" sits on line 3 (0-indexed line 2 -> y ≈ 156..184), NOT bottom of block or screen!
+        assert!(
+            b.origin.y.0 >= 145.0 && b.origin.y.0 <= 190.0,
+            "expected 'autonomous' near line 3 (y≈156), got {b:?}"
+        );
+        assert!(
+            b.size.height.0 >= 20.0 && b.size.height.0 <= 38.0,
+            "single-line selection should have ~1 line height, got {b:?}"
+        );
+        assert!(
+            b.origin.x.0 >= 14.0 && b.right().0 <= 376.0,
+            "estimated horizontal bounds must stay inside block width: {b:?}"
+        );
+
+        // Word on the very last short line ("into.") must anchor near the bottom of the paragraph.
+        let last = estimate_selection_bounds_in_block(block_box, para, "into.", 18.0, 1.55);
+        assert!(
+            last.origin.y.0 >= 270.0 && last.bottom().0 <= 325.0,
+            "expected 'into.' on the last line near y≈296, got {last:?}"
+        );
+    }
+
+    #[test]
+    fn tall_table_does_not_underestimate_height_or_clip_following_heading_and_paragraph() {
+        use crate::services::html_blocks::{TableCellData, TableRowData};
+
+        let make_row = |is_header: bool, label: &str| TableRowData {
+            cells: (0..11)
+                .map(|ci| TableCellData {
+                    is_header,
+                    inlines: vec![InlineNode::Text {
+                        text: if ci == 0 {
+                            label.to_string()
+                        } else {
+                            format!("{}.{:02}", ci, ci * 7 % 100)
+                        },
+                        style: Default::default(),
+                        byte_offset: 0,
+                    }],
+                })
+                .collect(),
+        };
+
+        let mut rows = vec![make_row(true, "Target")];
+        for name in [
+            "mu", "alpha", "HOMO", "LUMO", "gap", "R2", "ZPVE", "U0", "U", "H", "G", "Cv",
+            "Omega", "Average",
+        ] {
+            rows.push(make_row(false, name));
+        }
+
+        let table_block = ReaderBlock {
+            index: 0,
+            kind: BlockKind::Table { rows },
+            plain_text: "Target BAML BOB".into(),
+            anchors: Vec::new(),
+            centered: false,
+            continuation: false,
+        };
+        let heading_block = ReaderBlock {
+            index: 1,
+            kind: BlockKind::Heading {
+                level: 3,
+                inlines: vec![InlineNode::Text {
+                    text: "7.3.4 Towers architecture".into(),
+                    style: Default::default(),
+                    byte_offset: 0,
+                }],
+            },
+            plain_text: "7.3.4 Towers architecture".into(),
+            anchors: Vec::new(),
+            centered: false,
+            continuation: false,
+        };
+        let para_block = sample_para(
+            2,
+            "Scaling graph networks encounters a fundamental bottleneck. When layers grow \
+             deeper and wider, memory bandwidth becomes the dominant constraint across nodes.",
+        );
+
+        let col_w = 540.0;
+        let col_h = 760.0;
+        let est_table = estimate_non_para_height(&table_block, col_w, col_h, 18.0, 1.65, false, 11.0);
+        // Must accurately reflect 15 rows (~690px) rather than falsely clamping to 0.78 * col_h (592px)!
+        assert!(
+            est_table >= 650.0 && est_table <= col_h,
+            "15x11 table height must not be falsely clamped down: got {est_table:.1}"
+        );
+
+        let spreads = paginate_spreads(
+            &[table_block, heading_block, para_block],
+            col_w,
+            col_h,
+            18.0,
+            1.65,
+            2,
+            false,
+            11.0,
+            false,
+        );
+        // Heading `7.3.4 Towers architecture` + its paragraph must move cleanly into the RIGHT
+        // column (never squeezed below the 15-row table where the first line gets clipped in half!).
+        assert_eq!(spreads.len(), 1);
+        assert_eq!(
+            spreads[0].left.len(),
+            1,
+            "15-row table must occupy left column alone without squeezing clipped heading/text underneath: {:?}",
+            spreads[0].left.iter().map(|b| &b.plain_text).collect::<Vec<_>>()
+        );
+        assert_eq!(spreads[0].right.len(), 2);
+        assert_eq!(spreads[0].right[0].plain_text, "7.3.4 Towers architecture");
     }
 }

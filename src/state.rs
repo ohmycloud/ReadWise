@@ -527,6 +527,8 @@ pub struct AppState {
     pub hovered_note_id: Signal<Option<String>>,
     /// Note ID currently open in the contextual note inspector card (keeps anchored prose illuminated).
     pub active_note_id: Signal<Option<String>>,
+    /// True while the contextual note inspector card's inline text editor is active (guards arrow keys).
+    pub active_note_editing: Signal<bool>,
     /// Screen-space bounds of the hovered right-edge ribbon (tethers the 2-line whisper preview).
     pub note_whisper_bounds: Signal<Option<Bounds<Points>>>,
     /// Screen-space bounds of the clicked right-edge ribbon (tethers the full note inspector card).
@@ -649,6 +651,7 @@ impl AppState {
             reader_anchored_notes_rev: signal(0),
             hovered_note_id: signal(None),
             active_note_id: signal(None),
+            active_note_editing: signal(false),
             note_whisper_bounds: signal(None),
             active_note_bounds: signal(None),
             progress_save_seq: signal(0),
@@ -2802,9 +2805,12 @@ impl AppState {
             (book.id.clone(), book.is_sample)
         };
         if is_sample {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static SAMPLE_NOTE_SEQ: AtomicU64 = AtomicU64::new(1);
             let now = now_epoch_ms();
+            let seq = SAMPLE_NOTE_SEQ.fetch_add(1, Ordering::Relaxed);
             let note = AnchoredNote {
-                id: format!("sample-note-{now}"),
+                id: format!("sample-note-{now}-{seq}"),
                 chapter: ch,
                 start_block: range.0,
                 start_char: range.1,
@@ -2915,6 +2921,76 @@ impl AppState {
         });
     }
 
+    /// Return all anchored margin-dash notes in the current chapter ordered strictly in reading
+    /// flow `(start_block, start_char, created_at)` for sequential review navigation.
+    pub fn ordered_chapter_notes(&self) -> Vec<AnchoredNote> {
+        let _rev = self.reader_anchored_notes_rev.get_untracked();
+        let ch = self.chapter_idx.get_untracked();
+        let mut list = self
+            .reader_book
+            .get_untracked()
+            .map(|b| b.chapter_anchored_notes(ch))
+            .unwrap_or_default();
+        list.sort_by_key(|n| (n.start_block, n.start_char, n.created_at));
+        list
+    }
+
+    /// Return 1-based `(position, total)` of `note_id` inside the current chapter's reading order.
+    pub fn active_note_chapter_position(&self, note_id: &str) -> Option<(usize, usize)> {
+        let ordered = self.ordered_chapter_notes();
+        let pos = ordered.iter().position(|n| n.id == note_id)?;
+        Some((pos + 1, ordered.len()))
+    }
+
+    /// Step sequentially forward (`delta > 0`) or backward (`delta < 0`) through the current
+    /// chapter's anchored notes, automatically navigating to the target note's spread when needed.
+    pub fn step_active_note(&self, delta: isize) -> bool {
+        let ordered = self.ordered_chapter_notes();
+        if ordered.is_empty() {
+            return false;
+        }
+        let target_idx = if let Some(cur_id) = self.active_note_id.get_untracked()
+            && let Some(cur_idx) = ordered.iter().position(|n| n.id == cur_id)
+        {
+            let next = cur_idx as isize + delta;
+            if next < 0 || next >= ordered.len() as isize {
+                return false;
+            }
+            next as usize
+        } else {
+            // Start review on the first (or last) note visible on the current page, else chapter start/end.
+            let (vis_start, vis_end) = self.visible_block_range.get_untracked();
+            if delta >= 0 {
+                ordered
+                    .iter()
+                    .position(|n| n.start_block >= vis_start && n.start_block < vis_end)
+                    .or_else(|| ordered.iter().position(|n| n.start_block >= vis_start))
+                    .unwrap_or(0)
+            } else {
+                ordered
+                    .iter()
+                    .rposition(|n| n.start_block >= vis_start && n.start_block < vis_end)
+                    .or_else(|| ordered.iter().rposition(|n| n.start_block < vis_end))
+                    .unwrap_or(ordered.len() - 1)
+            }
+        };
+
+        let target = &ordered[target_idx];
+        let (vis_start, vis_end) = self.visible_block_range.get_untracked();
+        let need_jump = target.start_block < vis_start || target.start_block >= vis_end;
+        batch(|| {
+            self.selection.set(None);
+            self.note_composer.set(None);
+            self.hovered_note_id.set(None);
+            self.active_note_editing.set(false);
+            if need_jump {
+                self.goto_chapter_block(target.chapter, target.start_block);
+            }
+            self.active_note_id.set(Some(target.id.clone()));
+        });
+        true
+    }
+
     pub fn delete_anchored_note(&self, note_id: String) {
         let Some(handle) = self.reader_book.get_untracked() else {
             return;
@@ -2925,6 +3001,7 @@ impl AppState {
         };
         if self.active_note_id.get_untracked().as_deref() == Some(note_id.as_str()) {
             self.active_note_id.set(None);
+            self.active_note_editing.set(false);
             self.active_note_bounds.set(None);
         }
         if self.hovered_note_id.get_untracked().as_deref() == Some(note_id.as_str()) {

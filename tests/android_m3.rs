@@ -166,3 +166,194 @@ fn android_m3_warm_editorial_navigation_fab_and_bottom_sheets() {
     drop(app);
     let _ = std::fs::remove_dir_all(&temp_dir);
 }
+
+#[test]
+fn android_m3_selection_toolbar_stays_near_text_and_fits_phone_width() {
+    use nsh_core::prelude::*;
+    use readwise::state::{AppState, ReaderSelectionState};
+
+    #[component]
+    fn MobileSelectionHarness() -> impl IntoElement {
+        let state = AppState::new();
+        let selection_key = computed(move || {
+            state
+                .selection
+                .get()
+                .map(|s| (s.block_index, s.start_char, s.end_char, s.page_bounds.is_some()))
+        });
+
+        view()
+            .w(px(360.0))
+            .h(px(800.0))
+            .p(px(12.0))
+            .gap(px(8.0))
+            .child(
+                view()
+                    .test_id("sim-select-upper")
+                    .h(px(32.0))
+                    .on_press(move || {
+                        state.selection.set(Some(ReaderSelectionState {
+                            text: "autonomous".into(),
+                            block_index: 0,
+                            start_char: 108,
+                            end_char: 118,
+                            context: "reduced toil, and autonomous execution.".into(),
+                            page_bounds: Some(Bounds {
+                                origin: point(px(140.0), px(160.0)),
+                                size: size(px(95.0), px(28.0)),
+                            }),
+                            ai_mode: false,
+                            more_open: false,
+                            ai_input: String::new(),
+                        }));
+                    })
+                    .child(text("select-upper")),
+            )
+            .child(
+                view()
+                    .test_id("sim-select-bottom")
+                    .h(px(32.0))
+                    .on_press(move || {
+                        state.selection.set(Some(ReaderSelectionState {
+                            text: "architecture".into(),
+                            block_index: 3,
+                            start_char: 10,
+                            end_char: 22,
+                            context: "the system architecture stays reliable.".into(),
+                            page_bounds: Some(Bounds {
+                                origin: point(px(120.0), px(690.0)),
+                                size: size(px(110.0), px(28.0)),
+                            }),
+                            ai_mode: false,
+                            more_open: false,
+                            ai_input: String::new(),
+                        }));
+                    })
+                    .child(text("select-bottom")),
+            )
+            .child(dynamic(move || {
+                selection_key
+                    .get()
+                    .map(|_| readwise::ui::reader::popovers::selection_toolbar_overlay(state))
+            }))
+    }
+
+    let mut cfg = EngineConfig::new(nsh_engine::Root::of::<MobileSelectionHarness>());
+    cfg.viewport = size(px(360.0), px(800.0));
+    cfg.environment.os = Os::Android;
+    cfg.environment.idiom = Idiom::Phone;
+    let mut app = Headless::start(cfg).expect("start mobile selection harness");
+
+    // 1. Trigger selection near upper-third (like "autonomous" in real Android screenshot)
+    app.wait_for("id:sim-select-upper").unwrap();
+    app.press("id:sim-select-upper").unwrap();
+    app.wait_for("id:sel-toolbar-card")
+        .expect("mobile selection toolbar mounted");
+
+    let card = app
+        .screen()
+        .layout("id:sel-toolbar-card")
+        .unwrap()
+        .expect("toolbar card bounds")
+        .bounds;
+
+    // Must float right below the selection handles (y ≈ 188 + 30 = 218), NOT pinned at bottom (y > 600)!
+    assert!(
+        card.origin.y.0 >= 208.0 && card.origin.y.0 <= 250.0,
+        "mobile selection toolbar must sit directly below 'autonomous' handles (~218dp), got {card:?}"
+    );
+    // Card width must fit strictly inside the 360dp phone screen with side margins.
+    assert!(
+        card.origin.x.0 >= 8.0 && card.right().0 <= 352.0,
+        "mobile selection toolbar card must not overflow 360dp screen: {card:?}"
+    );
+
+    // Every single action button & highlight swatch must be 100% visible inside [0, 360].
+    let all_buttons = [
+        "id:sel-ask-ai-btn",
+        "id:sel-explain-btn",
+        "id:sel-define-btn",
+        "id:sel-more-btn",
+        "id:sel-highlight-toggle-btn",
+        "id:sel-hl-yellow",
+        "id:sel-hl-green",
+        "id:sel-hl-blue",
+        "id:sel-hl-pink",
+        "id:sel-note-btn",
+    ];
+    for tid in all_buttons {
+        let b = app
+            .screen()
+            .layout(tid)
+            .unwrap()
+            .unwrap_or_else(|| panic!("missing toolbar button {tid}"))
+            .bounds;
+        assert!(
+            b.origin.x.0 >= 0.0 && b.right().0 <= 360.0 && b.size.width.0 >= 24.0,
+            "toolbar button {tid} overflowed or collapsed on 360dp screen: {b:?}"
+        );
+    }
+
+    // Verify compact 2-row layout: Row 1 (Ask AI) sits cleanly above Row 2 (Highlight swatches & Note).
+    let ask_b = app.screen().layout("id:sel-ask-ai-btn").unwrap().unwrap().bounds;
+    let note_b = app.screen().layout("id:sel-note-btn").unwrap().unwrap().bounds;
+    assert!(
+        note_b.origin.y.0 > ask_b.origin.y.0 + 28.0,
+        "mobile toolbar should stack into 2 rows (ask={ask_b:?}, note={note_b:?})"
+    );
+
+    // 2. Ask AI composer mode must also fit cleanly inside 360dp screen.
+    app.press("id:sel-ask-ai-btn").unwrap();
+    app.wait_for("返回").expect("Ask AI mode opened");
+    let ai_card = app
+        .screen()
+        .layout("id:sel-toolbar-card")
+        .unwrap()
+        .expect("Ask AI card bounds")
+        .bounds;
+    assert!(
+        ai_card.origin.x.0 >= 4.0 && ai_card.right().0 <= 356.0,
+        "Ask AI composer must not overflow 360dp screen: {ai_card:?}"
+    );
+    app.press("返回").unwrap();
+    app.wait_for("id:sel-more-btn").unwrap();
+
+    // 3. Expanding `···` More menu must stay inside 360dp screen without shifting the toolbar.
+    app.press("id:sel-more-btn").unwrap();
+    app.wait_for("复制").expect("More menu opened");
+    let card_after_more = app
+        .screen()
+        .layout("id:sel-toolbar-card")
+        .unwrap()
+        .unwrap()
+        .bounds;
+    assert!(
+        (card_after_more.origin.y.0 - card.origin.y.0).abs() <= 1.0,
+        "opening More menu must not shift mobile toolbar position: before={card:?}, after={card_after_more:?}"
+    );
+    let copy_item = app.screen().layout("复制").unwrap().unwrap().bounds;
+    assert!(
+        copy_item.origin.x.0 >= 0.0 && copy_item.right().0 <= 360.0,
+        "More menu item must fit inside 360dp screen: {copy_item:?}"
+    );
+    app.press_key("Escape").unwrap();
+
+    // 4. Selecting text near the bottom of the phone screen must flip ABOVE the selection
+    //    with extra vertical clearance for Android's native Copy / Share bar.
+    app.press("id:sim-select-bottom").unwrap();
+    app.wait_for("id:sel-toolbar-card").unwrap();
+    let bottom_card = app
+        .screen()
+        .layout("id:sel-toolbar-card")
+        .unwrap()
+        .unwrap()
+        .bounds;
+    assert!(
+        bottom_card.bottom().0 <= 690.0 - 50.0 && bottom_card.origin.y.0 >= 420.0,
+        "bottom-of-screen selection must flip above selection & native ActionMode bar: {bottom_card:?}"
+    );
+    assert!(
+        bottom_card.origin.x.0 >= 8.0 && bottom_card.right().0 <= 352.0,
+        "flipped mobile toolbar must still fit inside 360dp screen: {bottom_card:?}"
+    );
+}

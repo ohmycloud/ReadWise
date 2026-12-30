@@ -710,13 +710,27 @@ fn register_global_shortcuts(state: AppState) {
         }
     });
 
-    // Up / Down: Step focused paragraph in Focus Mode.
+    // Up / Down: Step active note when inspecting, or focused paragraph in Focus Mode.
     on_key("up", move |_| {
+        if state.page.get_untracked() == AppPage::Reader
+            && state.active_note_id.get_untracked().is_some()
+            && !state.active_note_editing.get_untracked()
+        {
+            state.step_active_note(-1);
+            return;
+        }
         if reader_keys_free() && state.focus_mode.get_untracked() {
             state.step_focus_block(-1);
         }
     });
     on_key("down", move |_| {
+        if state.page.get_untracked() == AppPage::Reader
+            && state.active_note_id.get_untracked().is_some()
+            && !state.active_note_editing.get_untracked()
+        {
+            state.step_active_note(1);
+            return;
+        }
         if reader_keys_free() && state.focus_mode.get_untracked() {
             state.step_focus_block(1);
         }
@@ -774,6 +788,13 @@ fn register_global_shortcuts(state: AppState) {
                 }
                 return;
             }
+            if state.page.get_untracked() == AppPage::Reader
+                && state.active_note_id.get_untracked().is_some()
+                && !state.active_note_editing.get_untracked()
+            {
+                state.step_active_note(1);
+                return;
+            }
             if reader_keys_free() {
                 if state.focus_mode.get_untracked() {
                     state.step_focus_block(1);
@@ -792,6 +813,13 @@ fn register_global_shortcuts(state: AppState) {
                     sess.selected_rating = (sess.selected_rating + 3) % 4;
                     state.review_session.set(Some(sess));
                 }
+                return;
+            }
+            if state.page.get_untracked() == AppPage::Reader
+                && state.active_note_id.get_untracked().is_some()
+                && !state.active_note_editing.get_untracked()
+            {
+                state.step_active_note(-1);
                 return;
             }
             if reader_keys_free() {
@@ -818,6 +846,25 @@ fn register_global_shortcuts(state: AppState) {
     on_key("home", move |_| {
         if state.page.get_untracked() == AppPage::Reader {
             state.page_idx.set(0);
+        }
+    });
+
+    // `]` / `[` in Reader: jump sequentially through anchored notes on the page / chapter
+    // (works both to start a review flow from reading and while the note inspector card is open).
+    on_key("]", move |_| {
+        if state.page.get_untracked() == AppPage::Reader
+            && !state.active_note_editing.get_untracked()
+            && (state.active_note_id.get_untracked().is_some() || reader_keys_free())
+        {
+            state.step_active_note(1);
+        }
+    });
+    on_key("[", move |_| {
+        if state.page.get_untracked() == AppPage::Reader
+            && !state.active_note_editing.get_untracked()
+            && (state.active_note_id.get_untracked().is_some() || reader_keys_free())
+        {
+            state.step_active_note(-1);
         }
     });
 

@@ -219,7 +219,7 @@ fn reader_image_block_renders_with_nonzero_aspect_ratio_box() {
             index: 0,
             kind: BlockKind::Image {
                 src,
-                alt: "Figure 5-4 SLO chart".into(),
+                alt: "figure".into(),
             },
             plain_text: String::new(),
             anchors: Vec::new(),
@@ -230,25 +230,34 @@ fn reader_image_block_renders_with_nonzero_aspect_ratio_box() {
             .w(px(540.0))
             .h(px(600.0))
             .child(readwise::ui::reader::blocks::render_block(state, block))
+            .child(text("after-image-sentinel"))
     }
 
     let mut cfg = EngineConfig::new(Root::of::<ImageBlockHarness>());
     cfg.viewport = size(px(640.0), px(640.0));
     let mut app = Headless::start(cfg).expect("start headless image test");
-    app.wait_for("Figure 5-4 SLO chart")
-        .expect("alt caption rendered");
+    app.wait_for("id:reader-image-card")
+        .expect("image card rendered");
+    app.wait_for("after-image-sentinel")
+        .expect("sentinel below image rendered");
 
-    // Verify the caption sits BELOW a genuinely laid-out image box (height ~ 266pt for 1200x600 in 532pt)
-    let alt_bounds = app
+    // 1. Generic HTML `alt="figure"` must NOT render as spurious visible caption text below the image.
+    assert!(
+        app.screen().layout("figure").expect("query figure alt").is_none(),
+        "HTML img alt='figure' must not render beneath the image"
+    );
+
+    // 2. Verify the image itself laid out at genuine aspect-ratio height (~266pt for 1200x600 in 532pt)
+    let img_bounds = app
         .screen()
-        .layout("Figure 5-4 SLO chart")
-        .expect("query caption layout")
-        .expect("caption present")
+        .layout("id:reader-image-card")
+        .expect("query image card layout")
+        .expect("image card present")
         .bounds;
     assert!(
-        alt_bounds.origin.y.0 >= 240.0,
-        "image above alt caption must NOT collapse to 0x0 (alt y={:.1}, expected >= 240.0 for 1200x600 in 540px col)",
-        alt_bounds.origin.y.0
+        img_bounds.size.height.0 >= 240.0,
+        "image card must NOT collapse to 0x0 (height={:.1}, expected >= 240.0 for 1200x600 in 540px col)",
+        img_bounds.size.height.0
     );
 
     drop(app);
@@ -635,7 +644,8 @@ fn right_edge_note_ribbon_zero_gap_sums_to_unit_width_and_opens_inspector_card()
     );
 
     // 6. Clicking dash n2 opens the contextual note card with body & edit controls,
-    //    WITHOUT a redundant quoted original-text block (the text is already highlighted in-place).
+    //    WITHOUT a redundant quoted original-text block or extra vertical end-bars,
+    //    AND expands n2 cleanly via accordion magnification!
     app.press("id:note-dash-n2").expect("click note dash n2");
     app.wait_for("编辑").expect("note inspector card shows Edit button");
     app.wait_for("这是一段非常详尽的深度技术批注：置信度上报是自动决策系统决定放行或升级人工复核的根本依据，需要结合校准曲线持续追踪。")
@@ -643,6 +653,12 @@ fn right_edge_note_ribbon_zero_gap_sums_to_unit_width_and_opens_inspector_card()
     assert!(
         app.screen().layout("“confidence reporting”").unwrap().is_none(),
         "inspector card must NOT show redundant quoted excerpt"
+    );
+    let d2_expanded = app.screen().layout("id:note-dash-n2").unwrap().expect("dash n2 expanded");
+    assert!(
+        d2_expanded.bounds.size.width.0 > w2 + 4.0,
+        "focused segment n2 should magnify via accordion expansion: rest={w2:.2}, active={:.2}",
+        d2_expanded.bounds.size.width.0
     );
 }
 
@@ -787,9 +803,18 @@ fn two_column_mode_docks_note_ribbons_symmetrically_on_both_sides_of_center_spin
         r2.bounds.origin.x.0
     );
     let total_r = r1.bounds.size.width.0 + r2.bounds.size.width.0;
+    let expected_r: f32 = readwise::ui::reader::notes_margin::compute_normalized_dash_widths(
+        &[
+            "右栏短注".chars().count(),
+            "右栏较长一些的贴中线左侧对齐批注内容".chars().count(),
+        ],
+        46.0,
+    )
+    .iter()
+    .sum();
     assert!(
-        (total_r - 46.0).abs() <= 1.0,
-        "right-col sibling segments must sum to 1.0 (46px), got {total_r:.2}"
+        (total_r - expected_r).abs() <= 1.0 && total_r <= 46.5,
+        "right-col sibling segments must match harmonized length ({expected_r:.2}, <= 46px), got {total_r:.2}"
     );
 }
 
@@ -1107,8 +1132,243 @@ fn multiline_note_dashes_align_to_exact_text_line_optical_midline() {
         "clustered sibling dashes must have 0px gap"
     );
     let mid_total_w = mid_a_dash.bounds.size.width.0 + mid_b_dash.bounds.size.width.0;
+    let expected_mid: f32 = readwise::ui::reader::notes_margin::compute_normalized_dash_widths(
+        &[
+            "中段同行短注".chars().count(),
+            "中段同一行第二条更长一些的批注内容，用于验证自动合并归一"
+                .chars()
+                .count(),
+        ],
+        46.0,
+    )
+    .iter()
+    .sum();
     assert!(
-        (mid_total_w - 46.0).abs() <= 1.0,
-        "clustered sibling dashes must sum to 1.0 (46px), got {mid_total_w:.2}"
+        (mid_total_w - expected_mid).abs() <= 1.0 && mid_total_w <= 46.5,
+        "clustered sibling dashes must match harmonized length ({expected_mid:.2}, <= 46px), got {mid_total_w:.2}"
+    );
+}
+
+#[test]
+fn note_review_flow_and_color_filter_with_markdown_export() {
+    use nsh_core::element::Root;
+    use nsh_core::prelude::*;
+    use readwise::state::ReaderPopover;
+
+    #[component]
+    fn ReviewFlowHarness() -> impl IntoElement {
+        let state = readwise::state::AppState::new();
+        // Open sample chapter & seed 3 anchored notes across blocks with distinct ink colors
+        // via the real production creation path.
+        state.open_sample_chapter();
+        state.create_anchored_note_from_composer(
+            "first quote".into(),
+            "第一条松绿笔记：核心架构原理".into(),
+            "jade".into(),
+            (1, 0, 1, 14),
+        );
+        state.create_anchored_note_from_composer(
+            "second quote".into(),
+            "第二条赭红笔记：待进一步核查边界条件".into(),
+            "terracotta".into(),
+            (1, 20, 1, 35),
+        );
+        state.create_anchored_note_from_composer(
+            "third quote".into(),
+            "第三条松绿笔记：总结性洞察".into(),
+            "jade".into(),
+            (2, 0, 2, 18),
+        );
+
+        view()
+            .w(px(960.0))
+            .h(px(640.0))
+            .child(readwise::ui::reader::reader_page(state))
+            .child(
+                view()
+                    .test_id("start-note-review-btn")
+                    .absolute()
+                    .top(px(4.0))
+                    .right(px(34.0))
+                    .w(px(24.0))
+                    .h(px(24.0))
+                    .on_press(move || {
+                        state.step_active_note(1);
+                    }),
+            )
+            .child(
+                view()
+                    .test_id("open-notes-panel-btn")
+                    .absolute()
+                    .top(px(4.0))
+                    .right(px(4.0))
+                    .w(px(24.0))
+                    .h(px(24.0))
+                    .on_press(move || state.reader_popover.set(ReaderPopover::Notes)),
+            )
+    }
+
+    let mut cfg = EngineConfig::new(Root::of::<ReviewFlowHarness>());
+    cfg.viewport = size(px(960.0), px(640.0));
+    let mut app = Headless::start(cfg).expect("start review flow harness");
+
+    // 1. Trigger sequential review flow -> inspector opens on 1/3
+    app.wait_for("id:start-note-review-btn").expect("review trigger ready");
+    app.press("id:start-note-review-btn").expect("start note review on note 1/3");
+    app.wait_for("1/3").expect("inspector shows 1/3 chapter review progress");
+    app.wait_for("第一条松绿笔记：核心架构原理").expect("rev-1 body shown");
+
+    // 2. Step sequentially forward via Next button: 1/3 -> 2/3 -> 3/3, then back via Prev: 3/3 -> 2/3
+    app.press("id:note-card-next-btn").expect("step to note 2/3");
+    app.wait_for("2/3").expect("inspector advances to 2/3");
+    app.wait_for("第二条赭红笔记：待进一步核查边界条件").expect("rev-2 body shown");
+
+    app.press("id:note-card-next-btn").expect("step to note 3/3");
+    app.wait_for("3/3").expect("inspector advances to 3/3");
+    app.wait_for("第三条松绿笔记：总结性洞察").expect("rev-3 body shown");
+
+    app.press("id:note-card-prev-btn").expect("step back to note 2/3");
+    app.wait_for("2/3").expect("inspector steps back to 2/3");
+
+    // 3. Open Notes panel -> filter by Jade color -> shows 2/3 count & hides Terracotta note
+    app.press("id:note-card-close-btn").expect("close inspector");
+    app.press("id:open-notes-panel-btn").expect("open notes panel");
+    app.wait_for("id:notes-filter-jade").expect("jade filter pill visible");
+    app.press("id:notes-filter-jade").expect("filter notes by jade");
+    app.wait_for("彩色短线笔记 (2/3)")
+        .expect("filtered header reflects 2 of 3 notes");
+    assert!(
+        app.screen()
+            .layout("第二条赭红笔记：待进一步核查边界条件")
+            .unwrap()
+            .is_none(),
+        "terracotta note must be hidden under jade filter"
+    );
+
+    // 4. Click Export Markdown button inside Notes panel
+    app.press("id:export-notes-md-btn").expect("export filtered notes as Markdown");
+}
+
+#[test]
+fn vocab_detail_modal_copies_word_and_aligns_wrapped_pos_gloss_rows() {
+    use nsh_core::prelude::*;
+    use readwise::state::AppState;
+    use readwise_core::vocab::models::VocabBookEntry;
+
+    #[component]
+    fn VocabDetailHarness() -> impl IntoElement {
+        let state = AppState::new();
+        let nod_gloss = "v. 打盹，打瞌睡；上下晃动；（足球中）顶（球）；一时疏忽；点头，点头示意（常用于表示同意、打招呼或示意开始）;; n. 点头，点头同意；被选中，得到许可；打盹；摆动\nv. 点头；打瞌睡；摇动（nod 的过去式）\nadj. 点头的，低垂的；昏昏欲睡的； v. 点头；打盹；摆动（nod 的ing 形式）";
+        state.vocab_entries.set(vec![VocabBookEntry {
+            lemma: "nod".into(),
+            word: "nod".into(),
+            gloss: Some(nod_gloss.into()),
+            level: Some(1),
+            context_sentence: None,
+            book_id: None,
+            book_title: None,
+            status: "learning".into(),
+            review_count: 2,
+            fsrs_state: 1,
+            fsrs_stability: 1.0,
+            fsrs_difficulty: 5.0,
+            fsrs_due_at: 0,
+            fsrs_last_review_at: None,
+            fsrs_lapses: 0,
+            created_at: 1_798_600_000_000,
+            updated_at: 1_798_600_000_000,
+        }]);
+        state.vocab_menu_lemma.set(Some("nod".into()));
+
+        view()
+            .w(px(900.0))
+            .h(px(640.0))
+            .child(readwise::ui::vocab::vocab_page(state))
+            .child(dynamic(move || {
+                state.toast.get().map(|t| {
+                    text(t.text)
+                        .test_id("vocab-toast-msg")
+                        .text_size(px(12.0))
+                })
+            }))
+    }
+
+    let mut cfg = EngineConfig::new(nsh_engine::Root::of::<VocabDetailHarness>());
+    cfg.viewport = size(px(900.0), px(640.0));
+    let mut app = Headless::start(cfg).expect("start vocab detail harness");
+
+    // 1. Copy button is present in the word card header and triggers copied feedback on press.
+    app.wait_for("id:vocab-detail-copy-btn")
+        .expect("copy word icon button visible");
+    app.press("id:vocab-detail-copy-btn")
+        .expect("click copy word icon button");
+    app.wait_for("id:vocab-toast-msg")
+        .expect("copied toast shown after clicking copy icon");
+
+    // 2. Every POS section renders on its own vertically stacked row (5 distinct rows for `nod`).
+    let mut prev_bottom = 0.0_f32;
+    let mut shared_meaning_x: Option<f32> = None;
+    for i in 0..5 {
+        let pos_id = format!("id:vocab-gloss-pos-{i}");
+        let mean_id = format!("id:vocab-gloss-meaning-{i}");
+        let row_id = format!("id:vocab-gloss-row-{i}");
+        let pos_b = app
+            .screen()
+            .layout(&pos_id)
+            .unwrap()
+            .unwrap_or_else(|| panic!("missing POS label {pos_id}"))
+            .bounds;
+        let mean_b = app
+            .screen()
+            .layout(&mean_id)
+            .unwrap()
+            .unwrap_or_else(|| panic!("missing meaning text {mean_id}"))
+            .bounds;
+        let row_b = app
+            .screen()
+            .layout(&row_id)
+            .unwrap()
+            .unwrap_or_else(|| panic!("missing gloss row {row_id}"))
+            .bounds;
+
+        if i > 0 {
+            assert!(
+                row_b.origin.y.0 >= prev_bottom - 0.5,
+                "POS row {i} must start on a new line below row {}: prev_bottom={prev_bottom:.1}, row_y={:.1}",
+                i - 1,
+                row_b.origin.y.0
+            );
+        }
+        prev_bottom = row_b.bottom().0;
+
+        // Meaning column starts strictly to the right of the POS column so wrapped lines
+        // hang-indent aligned cleanly after `v.` / `n.` / `adj.`.
+        assert!(
+            mean_b.origin.x.0 >= pos_b.origin.x.0 + 42.0,
+            "row {i} meaning x ({:.1}) must sit to the right of POS label x ({:.1})",
+            mean_b.origin.x.0,
+            pos_b.origin.x.0
+        );
+        if let Some(expected_x) = shared_meaning_x {
+            assert!(
+                (mean_b.origin.x.0 - expected_x).abs() <= 0.5,
+                "all POS meaning columns must align on the same vertical spine: row {i} x={:.1}, expected={expected_x:.1}",
+                mean_b.origin.x.0
+            );
+        } else {
+            shared_meaning_x = Some(mean_b.origin.x.0);
+        }
+    }
+
+    // Verify first row actually wrapped onto multiple lines while keeping its left edge aligned.
+    let first_mean = app
+        .screen()
+        .layout("id:vocab-gloss-meaning-0")
+        .unwrap()
+        .unwrap()
+        .bounds;
+    assert!(
+        first_mean.size.height.0 >= 38.0,
+        "first verbose `v.` meaning should wrap cleanly onto >= 2 lines inside the hanging column: {first_mean:?}"
     );
 }

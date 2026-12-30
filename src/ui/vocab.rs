@@ -15,9 +15,75 @@ use crate::palette::is_m3_mobile;
 use crate::services::tts::speak_text;
 use crate::state::{AppState, VocabFilter};
 use crate::ui::components::{
-    card_box, danger_btn, ghost_btn, icon_btn, m3_bottom_sheet, m3_filter_chip, m3_search_bar,
-    m3_tonal_icon_circle, modal_shell, pill_chip, primary_btn, secondary_btn,
+    card_box, copy_to_clipboard, danger_btn, ghost_btn, icon_btn, m3_bottom_sheet, m3_filter_chip,
+    m3_search_bar, m3_tonal_icon_circle, modal_shell, pill_chip, primary_btn, secondary_btn,
 };
+
+/// Render dictionary/vocab gloss definitions with one clean row per part-of-speech (`n.`, `v.`,
+/// `adj.`, `adv.`, etc.) and a fixed-width POS column so wrapped multi-line meanings hang-indent
+/// strictly aligned with the start of the definition text after the POS label.
+pub(crate) fn render_pos_gloss_rows(
+    state: AppState,
+    raw_gloss: &str,
+    meaning_font_size: f32,
+    row_gap: f32,
+    max_rows: Option<usize>,
+    with_test_ids: bool,
+) -> View {
+    let mut rows = parse_gloss_pos_rows(raw_gloss);
+    if let Some(limit) = max_rows {
+        rows.truncate(limit);
+    }
+    let max_pos_chars = rows
+        .iter()
+        .map(|(pos, _)| pos.chars().count())
+        .max()
+        .unwrap_or(0);
+    let pos_col_w = match max_pos_chars {
+        0 => 0.0,
+        1..=2 => 30.0,
+        3 => 36.0,
+        4 => 42.0,
+        5 => 48.0,
+        _ => 68.0,
+    };
+    let pos_font_size = (meaning_font_size - 0.5).max(12.5);
+
+    view().w_full().gap(px(row_gap)).children(
+        rows.into_iter().enumerate().map(move |(idx, (pos, meaning))| {
+            let mut row = view().flex_row().items_start().w_full().gap(px(8.0));
+            if with_test_ids {
+                row = row.test_id(&format!("vocab-gloss-row-{idx}"));
+            }
+            if pos_col_w > 0.0 {
+                let mut pos_box = view().w(px(pos_col_w)).flex_shrink(0.0);
+                if !pos.is_empty() {
+                    let mut pos_txt = text(pos)
+                        .text_size(px(pos_font_size))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .line_height(LineHeight::Multiple(1.55))
+                        .text_color(move || state.palette().accent)
+                        .number_of_lines(1);
+                    if with_test_ids {
+                        pos_txt = pos_txt.test_id(&format!("vocab-gloss-pos-{idx}"));
+                    }
+                    pos_box = pos_box.child(pos_txt);
+                }
+                row = row.child(pos_box);
+            }
+            let mut meaning_txt = text(meaning)
+                .flex_1()
+                .min_w(px(0.0))
+                .text_size(px(meaning_font_size))
+                .line_height(LineHeight::Multiple(1.5))
+                .text_color(move || state.palette().text);
+            if with_test_ids {
+                meaning_txt = meaning_txt.test_id(&format!("vocab-gloss-meaning-{idx}"));
+            }
+            row.child(meaning_txt)
+        }),
+    )
+}
 
 fn filter_vocab(
     entries: &[VocabBookEntry],
@@ -528,6 +594,7 @@ fn vocab_detail_modal(state: AppState) -> Overlay {
         .and_then(|bid| state.shelf.get_untracked().into_iter().find(|b| b.id == bid));
 
     let word_speak = entry.word.clone();
+    let word_copy = entry.word.clone();
     let review_lemma = entry.lemma.clone();
     let status_lemma = entry.lemma.clone();
     let next_status = if mastered { "learning" } else { "mastered" };
@@ -560,6 +627,19 @@ fn vocab_detail_modal(state: AppState) -> Overlay {
                             .flex_row()
                             .items_center()
                             .gap(px(6.0))
+                            .child(if m3 {
+                                m3_tonal_icon_circle(state, icons::COPY, 16.0, move || {
+                                    copy_to_clipboard(word_copy.clone());
+                                    state.show_toast(state.t("copied"), false);
+                                })
+                                .test_id("vocab-detail-copy-btn")
+                            } else {
+                                icon_btn(state, icons::COPY, 15.0, false, move || {
+                                    copy_to_clipboard(word_copy.clone());
+                                    state.show_toast(state.t("copied"), false);
+                                })
+                                .test_id("vocab-detail-copy-btn")
+                            })
                             .child(if m3 {
                                 m3_tonal_icon_circle(state, icons::VOLUME, 17.0, move || {
                                     speak_text(word_speak.clone(), state.accent_pref.get_untracked());
@@ -630,14 +710,7 @@ fn vocab_detail_modal(state: AppState) -> Overlay {
                     .map(crate::services::word_card::sanitize_gloss)
                     .filter(|g| !g.is_empty())
                     .map(str::to_string),
-                |v, g| {
-                    v.child(
-                        text(g)
-                            .text_size(px(14.5))
-                            .line_height(LineHeight::Multiple(1.5))
-                            .text_color(move || state.palette().text),
-                    )
-                },
+                |v, g| v.child(render_pos_gloss_rows(state, &g, 14.5, 8.0, None, true)),
             )
             .when_some(
                 entry.context_sentence.clone().filter(|s| !s.trim().is_empty()),
@@ -902,7 +975,7 @@ pub fn review_stage_overlay(state: AppState) -> Overlay {
                             .map(str::to_string)
                     })
                     .unwrap_or_default();
-                let pos_rows = parse_gloss_pos_rows(&full_gloss);
+                let full_gloss_for_box = full_gloss.clone();
                 let now = now_epoch_ms();
                 let english = state.is_english();
                 let card = FsrsCard::from_entry(&entry);
@@ -992,29 +1065,14 @@ pub fn review_stage_overlay(state: AppState) -> Overlay {
                         .border_color(move || state.palette().border_subtle)
                         .child(
                             scroll().flex_1().child(
-                                view().p(px(16.0)).gap(px(6.0)).children(
-                                    pos_rows.into_iter().take(8).map(|(pos, meaning)| {
-                                        view()
-                                            .flex_row()
-                                            .gap(px(8.0))
-                                            .when(!pos.is_empty(), |v| {
-                                                v.child(
-                                                    text(pos)
-                                                        .w(px(46.0))
-                                                        .text_size(px(13.0))
-                                                        .font_weight(FontWeight::SEMIBOLD)
-                                                        .text_color(move || state.palette().accent),
-                                                )
-                                            })
-                                            .child(
-                                                text(meaning)
-                                                    .flex_1()
-                                                    .text_size(px(14.5))
-                                                    .line_height(LineHeight::Multiple(1.45))
-                                                    .text_color(move || state.palette().text),
-                                            )
-                                    }),
-                                ),
+                                view().p(px(16.0)).child(render_pos_gloss_rows(
+                                    state,
+                                    &full_gloss_for_box,
+                                    14.5,
+                                    6.0,
+                                    Some(8),
+                                    false,
+                                )),
                             ),
                         )
                 };
