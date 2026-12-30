@@ -1297,7 +1297,13 @@ fn vocab_detail_modal_copies_word_and_aligns_wrapped_pos_gloss_rows() {
     cfg.viewport = size(px(900.0), px(640.0));
     let mut app = Headless::start(cfg).expect("start vocab detail harness");
 
-    // 1. Copy button is present in the word card header and triggers copied feedback on press.
+    // 1. Phonetic IPA, US/UK accent pill, and Copy button render in the word card header.
+    app.wait_for("id:vocab-detail-phonetic")
+        .expect("phonetic IPA rendered in vocab detail card");
+    app.wait_for("/nɒd/")
+        .expect("dictionary phonetic /nɒd/ displayed for nod");
+    app.wait_for("id:vocab-detail-accent-btn")
+        .expect("US/UK accent toggle pill visible");
     app.wait_for("id:vocab-detail-copy-btn")
         .expect("copy word icon button visible");
     app.press("id:vocab-detail-copy-btn")
@@ -1370,5 +1376,74 @@ fn vocab_detail_modal_copies_word_and_aligns_wrapped_pos_gloss_rows() {
     assert!(
         first_mean.size.height.0 >= 38.0,
         "first verbose `v.` meaning should wrap cleanly onto >= 2 lines inside the hanging column: {first_mean:?}"
+    );
+}
+
+#[test]
+fn grid_book_cards_align_reading_status_baseline_across_varying_title_lengths() {
+    use nsh_core::prelude::*;
+    use readwise::state::AppState;
+    use readwise_core::books::models::BookShelfItem;
+    use readwise_core::settings::LibraryViewMode;
+
+    #[component]
+    fn GridAlignHarness() -> impl IntoElement {
+        let state = AppState::new();
+        state.settings.update(|s| {
+            s.library_view_mode = LibraryViewMode::Grid;
+        });
+        let make_book = |id: &str, title: &str, author: &str, pct: i64| BookShelfItem {
+            id: id.into(),
+            title: title.into(),
+            author: author.into(),
+            cover_abs_path: None,
+            file_abs_path: format!("{id}.epub"),
+            status: "reading".into(),
+            progress_current: pct,
+            progress_total: 100,
+            last_read_at: Some(1_798_600_000_000),
+            want_to_read: false,
+            tags: Vec::new(),
+            created_at: 1_798_600_000_000,
+        };
+        state.shelf.set(vec![
+            make_book(
+                "b-long",
+                "Designing Data-Intensive Applications: Big Ideas Behind Reliable Systems",
+                "Martin Kleppmann",
+                33,
+            ),
+            make_book("b-short", "Dune", "", 56),
+        ]);
+
+        view()
+            .w(px(960.0))
+            .h(px(520.0))
+            .child(readwise::ui::library::library_page(state))
+    }
+
+    let mut cfg = EngineConfig::new(nsh_engine::Root::of::<GridAlignHarness>());
+    cfg.viewport = size(px(960.0), px(520.0));
+    let mut app = Headless::start(cfg).expect("start grid align harness");
+
+    app.wait_for("id:grid-card-status-b-long").unwrap();
+    app.wait_for("id:grid-card-status-b-short").unwrap();
+
+    let long_status = app
+        .screen()
+        .layout("id:grid-card-status-b-long")
+        .unwrap()
+        .expect("long title card status row")
+        .bounds;
+    let short_status = app
+        .screen()
+        .layout("id:grid-card-status-b-short")
+        .unwrap()
+        .expect("short title card status row")
+        .bounds;
+
+    assert!(
+        (long_status.origin.y.0 - short_status.origin.y.0).abs() <= 0.5,
+        "grid card reading status rows in the same row must align on the exact same baseline: long={long_status:?}, short={short_status:?}"
     );
 }

@@ -594,7 +594,19 @@ fn vocab_detail_modal(state: AppState) -> Overlay {
         .and_then(|bid| state.shelf.get_untracked().into_iter().find(|b| b.id == bid));
 
     let word_speak = entry.word.clone();
+    let word_speak_ipa = entry.word.clone();
+    let word_accent = entry.word.clone();
     let word_copy = entry.word.clone();
+    let phonetic = lookup(&entry.word, &entry.lemma)
+        .filter(|d| !d.phonetic.is_empty())
+        .map(|d| {
+            if d.headword.eq_ignore_ascii_case(&entry.word) {
+                format!("/{}/", d.phonetic)
+            } else {
+                format!("{}  /{}/", d.headword, d.phonetic)
+            }
+        })
+        .unwrap_or_default();
     let review_lemma = entry.lemma.clone();
     let status_lemma = entry.lemma.clone();
     let next_status = if mastered { "learning" } else { "mastered" };
@@ -607,54 +619,119 @@ fn vocab_detail_modal(state: AppState) -> Overlay {
             .gap(px(14.0))
             .child(
                 view()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
+                    .gap(px(4.0))
                     .child(
                         view()
                             .flex_row()
                             .items_center()
-                            .gap(px(10.0))
+                            .justify_between()
+                            .gap(px(8.0))
                             .child(
-                                text(entry.word.clone())
-                                    .text_size(px(if m3 { 24.0 } else { 22.0 }))
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(move || state.palette().text),
+                                view()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(10.0))
+                                    .child(
+                                        text(entry.word.clone())
+                                            .text_size(px(if m3 { 24.0 } else { 22.0 }))
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(move || state.palette().text),
+                                    ),
+                            )
+                            .child(
+                                view()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child(
+                                        view()
+                                            .test_id("vocab-detail-accent-btn")
+                                            .px(px(8.0))
+                                            .py(px(3.5))
+                                            .rounded(px(999.0))
+                                            .bg(move || {
+                                                let p = state.palette();
+                                                if m3 { p.m3.surface_container_high } else { p.field }
+                                            })
+                                            .border_1()
+                                            .border_color(move || state.palette().border_subtle)
+                                            .hover(|s| s.opacity(0.84))
+                                            .cursor(Cursor::Pointer)
+                                            .on_press(move || {
+                                                let next = state.accent_pref.get_untracked().toggle();
+                                                state.set_pronunciation_accent(next);
+                                                speak_text(word_accent.clone(), next);
+                                            })
+                                            .child(
+                                                text(move || {
+                                                    state
+                                                        .accent_pref
+                                                        .get()
+                                                        .short_label(state.is_english())
+                                                })
+                                                .text_size(px(11.5))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(move || state.palette().accent),
+                                            ),
+                                    )
+                                    .child(if m3 {
+                                        m3_tonal_icon_circle(state, icons::COPY, 16.0, move || {
+                                            copy_to_clipboard(word_copy.clone());
+                                            state.show_toast(state.t("copied"), false);
+                                        })
+                                        .test_id("vocab-detail-copy-btn")
+                                    } else {
+                                        icon_btn(state, icons::COPY, 15.0, false, move || {
+                                            copy_to_clipboard(word_copy.clone());
+                                            state.show_toast(state.t("copied"), false);
+                                        })
+                                        .test_id("vocab-detail-copy-btn")
+                                    })
+                                    .child(if m3 {
+                                        m3_tonal_icon_circle(state, icons::VOLUME, 17.0, move || {
+                                            speak_text(
+                                                word_speak.clone(),
+                                                state.accent_pref.get_untracked(),
+                                            );
+                                        })
+                                    } else {
+                                        icon_btn(state, icons::VOLUME, 16.0, false, move || {
+                                            speak_text(
+                                                word_speak.clone(),
+                                                state.accent_pref.get_untracked(),
+                                            );
+                                        })
+                                    })
+                                    .when(!m3, |v| {
+                                        v.child(icon_btn(state, icons::CLOSE, 15.0, false, move || {
+                                            state.vocab_menu_lemma.set(None);
+                                        }))
+                                    }),
                             ),
                     )
-                    .child(
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(6.0))
-                            .child(if m3 {
-                                m3_tonal_icon_circle(state, icons::COPY, 16.0, move || {
-                                    copy_to_clipboard(word_copy.clone());
-                                    state.show_toast(state.t("copied"), false);
+                    .when(!phonetic.is_empty(), |v| {
+                        v.child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .cursor(Cursor::Pointer)
+                                .hover(|s| s.opacity(0.78))
+                                .on_press(move || {
+                                    speak_text(
+                                        word_speak_ipa.clone(),
+                                        state.accent_pref.get_untracked(),
+                                    );
                                 })
-                                .test_id("vocab-detail-copy-btn")
-                            } else {
-                                icon_btn(state, icons::COPY, 15.0, false, move || {
-                                    copy_to_clipboard(word_copy.clone());
-                                    state.show_toast(state.t("copied"), false);
-                                })
-                                .test_id("vocab-detail-copy-btn")
-                            })
-                            .child(if m3 {
-                                m3_tonal_icon_circle(state, icons::VOLUME, 17.0, move || {
-                                    speak_text(word_speak.clone(), state.accent_pref.get_untracked());
-                                })
-                            } else {
-                                icon_btn(state, icons::VOLUME, 16.0, false, move || {
-                                    speak_text(word_speak.clone(), state.accent_pref.get_untracked());
-                                })
-                            })
-                            .when(!m3, |v| {
-                                v.child(icon_btn(state, icons::CLOSE, 15.0, false, move || {
-                                    state.vocab_menu_lemma.set(None);
-                                }))
-                            }),
-                    ),
+                                .child(
+                                    text(phonetic)
+                                        .test_id("vocab-detail-phonetic")
+                                        .text_size(px(13.5))
+                                        .text_color(move || state.palette().text_muted),
+                                ),
+                        )
+                    }),
             )
             .child(
                 view()

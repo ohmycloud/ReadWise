@@ -582,6 +582,7 @@ fn grid_books_view(state: AppState, books: Vec<BookShelfItem>) -> View {
     view()
         .flex_row()
         .flex_wrap()
+        .items_stretch()
         .gap(px(20.0))
         .children(books.into_iter().map(|book| grid_book_card(state, book)))
 }
@@ -647,36 +648,46 @@ fn grid_book_card(state: AppState, book: BookShelfItem) -> View {
         )
         .child(
             view()
+                .flex_1()
+                .justify_between()
                 .w_full()
                 .min_w(px(0.0))
                 .overflow_hidden()
-                .gap(px(3.0))
+                .gap(px(6.0))
                 .child(
-                    text(book.title.clone())
+                    view()
                         .w_full()
                         .min_w(px(0.0))
-                        .text_size(px(13.5))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(move || state.palette().text)
-                        .number_of_lines(2)
-                        .text_overflow(nsh_core::EllipsizeMode::Tail),
-                )
-                .child(
-                    text(book.author.clone())
-                        .w_full()
-                        .min_w(px(0.0))
-                        .text_size(px(11.5))
-                        .text_color(move || state.palette().text_muted)
-                        .truncate(),
+                        .gap(px(3.0))
+                        .child(
+                            text(book.title.clone())
+                                .w_full()
+                                .min_w(px(0.0))
+                                .text_size(px(13.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(move || state.palette().text)
+                                .number_of_lines(2)
+                                .text_overflow(nsh_core::EllipsizeMode::Tail),
+                        )
+                        .when(!book.author.trim().is_empty(), |v| {
+                            v.child(
+                                text(book.author.clone())
+                                    .w_full()
+                                    .min_w(px(0.0))
+                                    .text_size(px(11.5))
+                                    .text_color(move || state.palette().text_muted)
+                                    .truncate(),
+                            )
+                        }),
                 )
                 .child(
                     view()
+                        .test_id(&format!("grid-card-status-{}", book.id))
                         .flex_row()
                         .items_center()
                         .justify_between()
                         .gap(px(4.0))
                         .min_w(px(0.0))
-                        .mt(px(2.0))
                         .child(
                             text(badge)
                                 .flex_1()
@@ -850,6 +861,7 @@ fn m3_grid_books_view(state: AppState, books: Vec<BookShelfItem>) -> View {
     view()
         .flex_row()
         .flex_wrap()
+        .items_stretch()
         .gap(px(12.0))
         .children(books.into_iter().map(move |book| {
             let pct = progress_pct(&book);

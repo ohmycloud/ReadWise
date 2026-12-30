@@ -234,15 +234,15 @@ fn desktop_sidebar(state: AppState) -> View {
                         .py(px(4.0))
                         .child(
                             view()
-                                .w(px(32.0))
-                                .h(px(32.0))
+                                .w(px(34.0))
+                                .h(px(34.0))
                                 .rounded(px(9.0))
-                                .bg(move || state.palette().accent)
+                                .overflow_hidden()
+                                .border_1()
+                                .border_color(move || state.palette().border_subtle)
                                 .items_center()
                                 .justify_center()
-                                .child(icon(icons::BRAND_SEAL, 17.0, move || {
-                                    AdaptiveColor::from(state.palette().accent_fg)
-                                })),
+                                .child(icons::brand_icon(34.0)),
                         )
                         .child(
                             view()
