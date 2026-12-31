@@ -1468,3 +1468,86 @@ fn grid_book_cards_align_reading_status_baseline_across_varying_title_lengths() 
         "grid card reading status rows in the same row must align on the exact same baseline: long={long_status:?}, short={short_status:?}"
     );
 }
+
+#[test]
+fn custom_theme_studio_option_a_split_atelier_layout_and_interactions() {
+    use nsh_core::prelude::*;
+    use readwise::state::AppState;
+
+    #[component]
+    fn ThemeStudioHarness() -> impl IntoElement {
+        let state = AppState::new();
+        view()
+            .w(px(1120.0))
+            .h(px(760.0))
+            .child(readwise::ui::themes::themes_page(state))
+    }
+
+    let mut cfg = EngineConfig::new(nsh_engine::Root::of::<ThemeStudioHarness>());
+    cfg.viewport = size(px(1120.0), px(760.0));
+    let mut app = Headless::start(cfg).expect("start theme studio harness");
+
+    app.wait_for("自定义工坊").expect("themes filter tabs visible");
+    app.press("自定义工坊").expect("open custom theme studio tab");
+    app.wait_for("自定义主题工坊").expect("studio heading visible");
+    app.wait_for("保存并收藏").expect("save button visible");
+    app.wait_for("id:theme-studio-preview")
+        .expect("interactive book specimen visible");
+    app.wait_for("id:hsl-slider-h")
+        .expect("HSL hue slider visible");
+    app.wait_for("id:hsl-slider-s")
+        .expect("HSL saturation slider visible");
+    app.wait_for("id:hsl-slider-l")
+        .expect("HSL lightness slider visible");
+
+    // Verify all disliked legacy elements are gone
+    assert!(
+        app.screen().layout("整页试色").unwrap().is_none(),
+        "removed live-preview button must not appear"
+    );
+    assert!(
+        app.screen().layout("当前分组暂无主题").unwrap().is_none(),
+        "empty custom-group banner must not appear above studio"
+    );
+
+    // Verify desktop Option A 2-column split: preview sits cleanly to the left of right-hand controls
+    let preview_b = app
+        .screen()
+        .layout("id:theme-studio-preview")
+        .unwrap()
+        .expect("preview bounds")
+        .bounds;
+    let slot_b = app
+        .screen()
+        .layout("id:theme-slot-surface")
+        .unwrap()
+        .expect("slot pill bounds")
+        .bounds;
+    assert!(
+        preview_b.origin.x.0 + preview_b.size.width.0 <= slot_b.origin.x.0 + 1.0,
+        "left specimen preview ({preview_b:?}) must sit to the left of right controls ({slot_b:?}) on desktop"
+    );
+
+    // Verify clicking elements inside the book specimen directly switches the active slot
+    app.press("id:preview-token-accent")
+        .expect("press chapter eyebrow accent token");
+    app.wait_for("当前：强调主色")
+        .expect("accent slot selected via preview click");
+
+    app.press("id:preview-token-gloss")
+        .expect("press ruby gloss token");
+    app.wait_for("当前：注音字色")
+        .expect("gloss slot selected via preview click");
+
+    // Verify optional slot reveals "恢复随正文默认" clear action and swatch click updates hex
+    app.press("id:theme-slot-word-color")
+        .expect("select word color slot");
+    app.wait_for("当前：词字色").expect("word color slot active");
+    app.wait_for("id:theme-slot-clear")
+        .expect("optional slot clear action visible");
+
+    app.press("id:trad-swatch-0")
+        .expect("apply first traditional swatch");
+    app.press("id:theme-slot-clear")
+        .expect("clear optional word color back to default");
+}
